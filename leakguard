@@ -1,0 +1,285 @@
+#!/bin/sh
+# LeakGuard: periodic egress IP / DNS consistency check with LAN-wide fail-closed.
+# Dry-run and live modes. This file is deployed by the user's explicit approval.
+
+CONF=${LEAKGUARD_CONF:-/etc/leakguard.conf}
+[ -f "$CONF" ] && . "$CONF"
+
+STATE_DIR=${LEAKGUARD_STATE_DIR:-/tmp/leakguard}
+PID_FILE="$STATE_DIR/pid"
+STATUS_FILE="$STATE_DIR/status.json"
+COUNT_FILE="$STATE_DIR/mismatch_count"
+MATCH_FILE="$STATE_DIR/match_count"
+LEAK_SINCE_FILE="$STATE_DIR/leak_since"
+ALLOWED_UNTIL_FILE="$STATE_DIR/allowed_until"
+BLOCKED_FILE="$STATE_DIR/blocked"
+LOG_FILE="$STATE_DIR/leakguard.log"
+LIST_DIR=${LEAKGUARD_LIST_DIR:-/etc/leakguard}
+ALLOW_FILE="$LIST_DIR/allow_ips"
+BLOCK_FILE="$LIST_DIR/block_ips"
+mkdir -p "$LIST_DIR"
+
+WAN_IF=${WAN_IF:-eth1}
+LAN_IF=${LAN_IF:-br-lan}
+DNS_PORT=${DNS_PORT:-5353}
+CHECK_INTERVAL=${CHECK_INTERVAL:-10}
+GRACE_SECONDS=${GRACE_SECONDS:-30}
+ALLOW_SECONDS=${ALLOW_SECONDS:-600}
+DRY_RUN=${DRY_RUN:-1}
+REQUIRE_PROXY=${REQUIRE_PROXY:-1}
+
+mkdir -p "$STATE_DIR"
+
+log() { echo "$(date '+%F %T') $*" >> "$LOG_FILE"; }
+now() { date +%s; }
+jget() { jsonfilter -i "$1" -e "$2" 2>/dev/null | head -1; }
+
+read_int_file() {
+  [ -f "$1" ] && cat "$1" 2>/dev/null || echo 0
+}
+write_int_file() { echo "$1" > "$2"; }
+
+list_ips() {
+  [ -f "$1" ] && awk 'NF && $0 !~ /^#/ && $0 ~ /^[0-9A-Fa-f:.]+$/ { print $0 }' "$1" | head -200
+}
+
+remove_block() {
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: remove_block"; return; fi
+  nft delete table inet leakguard 2>/dev/null || true
+}
+
+apply_guard() {
+  global=$1
+  allow=$(list_ips "$ALLOW_FILE")
+  deny=$(list_ips "$BLOCK_FILE")
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: apply_guard global=$global allow=$(printf '%s' "$allow" | wc -l) block=$(printf '%s' "$deny" | wc -l)"; return; fi
+  nft delete table inet leakguard 2>/dev/null || true
+  if [ -z "$allow" ] && [ -z "$deny" ] && [ "$global" != "1" ]; then return; fi
+  nft add table inet leakguard 2>/dev/null || true
+  nft 'add chain inet leakguard forward { type filter hook forward priority -10; policy accept; }' 2>/dev/null || true
+  if [ -n "$deny" ]; then
+    nft 'add set inet leakguard block_ips { type ipv4_addr; flags interval; auto-merge; }' 2>/dev/null || true
+    for x in $deny; do nft add element inet leakguard block_ips { "$x" } 2>/dev/null || true; done
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" ip saddr @block_ips drop 2>/dev/null || true
+  fi
+  if [ -n "$allow" ]; then
+    nft 'add set inet leakguard allow_ips { type ipv4_addr; flags interval; auto-merge; }' 2>/dev/null || true
+    for x in $allow; do nft add element inet leakguard allow_ips { "$x" } 2>/dev/null || true; done
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" ip saddr @allow_ips accept 2>/dev/null || true
+  fi
+  if [ "$global" = "1" ]; then
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" drop 2>/dev/null || true
+    log "nft global block applied: $LAN_IF -> $WAN_IF"
+  else
+    log "nft device rules applied: allow=$(printf '%s' "$allow" | wc -w) block=$(printf '%s' "$deny" | wc -w)"
+  fi
+}
+
+apply_block() { apply_guard 1; }
+apply_device_rules() { apply_guard 0; }
+
+speed_json() {
+  local rx tx last_rx last_tx last_ts ts drx dtx secs
+  rx=$(cat /sys/class/net/"$WAN_IF"/statistics/rx_bytes 2>/dev/null || echo 0)
+  tx=$(cat /sys/class/net/"$WAN_IF"/statistics/tx_bytes 2>/dev/null || echo 0)
+  last_rx=$(read_int_file "$STATE_DIR/last_rx")
+  last_tx=$(read_int_file "$STATE_DIR/last_tx")
+  last_ts=$(read_int_file "$STATE_DIR/last_ts")
+  ts=$(now)
+  secs=$((ts - last_ts))
+  [ "$secs" -le 0 ] && secs=1
+  drx=$((rx - last_rx))
+  dtx=$((tx - last_tx))
+  [ "$drx" -lt 0 ] && drx=0
+  [ "$dtx" -lt 0 ] && dtx=0
+  write_int_file "$rx" "$STATE_DIR/last_rx"
+  write_int_file "$tx" "$STATE_DIR/last_tx"
+  write_int_file "$ts" "$STATE_DIR/last_ts"
+  echo "$((drx / secs)) $((dtx / secs))"
+}
+
+write_status() {
+  local state blocked recoverable ip loc dns_ip dns_geo mismatch count rx tx speeds
+  state=$1; blocked=$2; recoverable=$3; ip=$4; loc=$5; dns_ip=$6; dns_geo=$7; mismatch=$8
+  count=$(read_int_file "$COUNT_FILE")
+  speeds=$(speed_json)
+  rx=${speeds% *}; tx=${speeds#* }
+  cat > "$STATUS_FILE" <<EOF
+{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"proxy_mode":"${PROXY_MODE:-unknown}","direct":$([ "${PROXY_MODE:-}" = "direct" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
+EOF
+}
+
+do_check() {
+  local ip loc resolver dns_ip dns_geo dns_geo_cc dns_cc mismatch count allowed_until blocked state recoverable leak_since
+  ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_geo_cc=""; dns_cc=""; mismatch=0
+  PROXY_MODE=$(uci -q get openclash.config.proxy_mode 2>/dev/null || echo unknown)
+
+  if [ -f /tmp/oc-direct.active ] || [ "$PROXY_MODE" = "direct" ]; then
+    remove_block
+    apply_device_rules
+    write_int_file 0 "$BLOCKED_FILE"
+    write_int_file 0 "$COUNT_FILE"
+    write_int_file 0 "$MATCH_FILE"
+    write_status "DIRECT" false false "" "" "" "" false
+    return
+  fi
+
+  trace=$(curl -s -m 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+  ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p' | head -1)
+  loc=$(printf '%s\n' "$trace" | sed -n 's/^loc=//p' | head -1)
+  if [ -z "$ip" ]; then
+    ip=$(curl -s -m 8 https://api.ipify.org 2>/dev/null | tr -d '\r\n')
+  fi
+
+  resolver=$(dig +short -p "$DNS_PORT" @127.0.0.1 TXT o-o.myaddr.l.google.com 2>/dev/null \
+    | tr -d '"' | grep -v '^edns' | head -1)
+  dns_ip="$resolver"
+  if [ -n "$resolver" ]; then
+    dns_cc=$(curl -s -m 8 "http://ip-api.com/json/$resolver?fields=countryCode" 2>/dev/null \
+      | jsonfilter -e '@.countryCode' 2>/dev/null | head -1)
+  fi
+
+  edns=$(curl -sL -m 8 https://edns.ip-api.com/json 2>/dev/null)
+  edns_ip=$(printf '%s' "$edns" | jsonfilter -e '@.dns.ip' 2>/dev/null | head -1)
+  edns_geo=$(printf '%s' "$edns" | jsonfilter -e '@.dns.geo' 2>/dev/null | head -1)
+  [ -n "$edns_ip" ] && dns_ip="$edns_ip"
+  [ -n "$edns_geo" ] && dns_geo="$edns_geo"
+  [ -z "$dns_geo" ] && dns_geo="$dns_cc"
+
+  case "$dns_geo" in
+    *"Hong Kong"*|*"香港"*) dns_geo_cc=HK ;;
+    *Singapore*|*"新加坡"*) dns_geo_cc=SG ;;
+    *Taiwan*|*"台湾"*) dns_geo_cc=TW ;;
+    *China*|*"中国"*) dns_geo_cc=CN ;;
+    *Japan*|*"日本"*) dns_geo_cc=JP ;;
+    *"United States"*|*"美国"*) dns_geo_cc=US ;;
+    *Korea*|*"韩国"*) dns_geo_cc=KR ;;
+    *Germany*|*"德国"*) dns_geo_cc=DE ;;
+  esac
+  # EDNS-reported country is the primary signal. Resolver-IP GeoIP is only
+  # a fallback, because GeoIP databases can disagree with the resolver path.
+  if [ -n "$loc" ] && [ -n "$dns_geo_cc" ]; then
+    [ "$loc" != "$dns_geo_cc" ] && mismatch=1
+  elif [ -n "$loc" ] && [ -n "$dns_cc" ] && [ "$loc" != "$dns_cc" ]; then
+    mismatch=1
+  fi
+  # If a proxy is enabled but the observed egress is China, the proxy is not
+  # carrying the probe. Treat this as a leak unless explicitly disabled.
+  if [ "$REQUIRE_PROXY" = "1" ] && [ "$loc" = "CN" ]; then
+    mismatch=1
+  fi
+
+  count=$(read_int_file "$COUNT_FILE")
+  match_count=$(read_int_file "$MATCH_FILE")
+  if [ "$mismatch" = "1" ]; then
+    count=$((count + 1))
+    match_count=0
+    if [ "$count" -eq 1 ]; then write_int_file "$(now)" "$LEAK_SINCE_FILE"; fi
+  else
+    count=0
+    match_count=$((match_count + 1))
+    rm -f "$LEAK_SINCE_FILE"
+  fi
+  write_int_file "$count" "$COUNT_FILE"
+  write_int_file "$match_count" "$MATCH_FILE"
+
+  allowed_until=$(read_int_file "$ALLOWED_UNTIL_FILE")
+  blocked=$(read_int_file "$BLOCKED_FILE")
+  recoverable=0
+  state="OK"
+
+  if [ "$allowed_until" -gt "$(now)" ]; then
+    state="ALLOWED"
+    blocked=0
+    remove_block
+    apply_device_rules
+    write_int_file 0 "$BLOCKED_FILE"
+  elif [ "$blocked" = "1" ]; then
+    state="BLOCKED"
+    if [ "$match_count" -ge 3 ]; then recoverable=1; fi
+  elif [ "$mismatch" = "1" ]; then
+    # A single confirmed IP/DNS country mismatch is already actionable.
+    # Do not keep the UI at OK while waiting for the second sample.
+    state="MISMATCH"
+    leak_since=$(read_int_file "$LEAK_SINCE_FILE")
+    if [ "$count" -ge 2 ] && [ "$leak_since" -gt 0 ] \
+        && [ $(( $(now) - leak_since )) -ge "$GRACE_SECONDS" ]; then
+      if [ "$DRY_RUN" = "1" ]; then
+        state="LEAK"
+        blocked=0
+      else
+        apply_block
+        write_int_file 1 "$BLOCKED_FILE"
+        blocked=1
+        state="BLOCKED"
+      fi
+    fi
+  fi
+
+  if [ "$blocked" != "1" ]; then apply_device_rules; fi
+  write_status "$state" "$([ "$blocked" = "1" ] && echo true || echo false)" \
+    "$([ "$recoverable" = "1" ] && echo true || echo false)" \
+    "$ip" "$loc" "$dns_ip" "$dns_geo" "$([ "$mismatch" = "1" ] && echo true || echo false)"
+}
+
+case "$1" in
+  check)
+    do_check
+    ;;
+  status)
+    if [ -f "$STATUS_FILE" ]; then cat "$STATUS_FILE"; else echo '{"ok":true,"leak_state":"UNKNOWN","blocked":false,"recoverable":false,"egress_ip":"","egress_loc":"","dns_ip":"","dns_geo":"","mismatch":false,"mismatch_count":0,"rx_bps":0,"tx_bps":0}'; fi
+    ;;
+  allow)
+    write_int_file $(( $(now) + ALLOW_SECONDS )) "$ALLOWED_UNTIL_FILE"
+    write_int_file 0 "$BLOCKED_FILE"
+    write_int_file 0 "$COUNT_FILE"
+    write_int_file 0 "$MATCH_FILE"
+    remove_block
+    apply_device_rules
+    log "allow until $(cat "$ALLOWED_UNTIL_FILE")"
+    echo '{"ok":true,"action":"allow"}'
+    ;;
+  apply)
+    apply_device_rules
+    echo '{"ok":true,"action":"apply"}'
+    ;;
+  block)
+    write_int_file 0 "$ALLOWED_UNTIL_FILE"
+    write_int_file 1 "$BLOCKED_FILE"
+    write_int_file 0 "$MATCH_FILE"
+    apply_block
+    log "manual block"
+    echo '{"ok":true,"action":"block"}'
+    ;;
+  direct)
+    case "$2" in
+      1) touch /tmp/oc-direct.active; rm -f "$BLOCKED_FILE" "$COUNT_FILE" "$MATCH_FILE"; remove_block; apply_device_rules; log "direct mode on";;
+      0) rm -f /tmp/oc-direct.active; log "direct mode off";;
+      *) echo "usage: $0 direct {0|1}" >&2; exit 1;;
+    esac
+    ;;
+  start)
+    mkdir -p "$STATE_DIR"
+    if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then echo "already running"; exit 0; fi
+    (
+      while true; do
+        do_check
+        sleep "$CHECK_INTERVAL"
+      done
+    ) >/dev/null 2>&1 &
+    echo $! > "$PID_FILE"
+    log "daemon started pid=$(cat "$PID_FILE")"
+    echo "started $(cat "$PID_FILE")"
+    ;;
+  stop)
+    if [ -f "$PID_FILE" ]; then
+      kill "$(cat "$PID_FILE")" 2>/dev/null || true
+      rm -f "$PID_FILE"
+      log "daemon stopped"
+    fi
+    ;;
+  *)
+    echo "usage: $0 {start|stop|check|status|allow|block}" >&2
+    exit 1
+    ;;
+esac

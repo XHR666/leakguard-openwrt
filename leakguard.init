@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# LeakGuard daemon. The installer enables this service but does not start it.
+START=95
+STOP=10
+
+start() {
+    /usr/sbin/leakguard start
+}
+
+stop() {
+    /usr/sbin/leakguard stop
+}
