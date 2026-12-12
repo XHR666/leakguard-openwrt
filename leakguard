@@ -260,7 +260,12 @@ case "$1" in
     ;;
   start)
     mkdir -p "$STATE_DIR"
-    if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then echo "already running"; exit 0; fi
+    # A previous version/install may have left a loop without a valid pid file.
+    # Stop only other copies of this executable; never kill the caller itself.
+    for p in $(ps w 2>/dev/null | awk '/[l]eakguard start/ {print $1}'); do
+      [ "$p" = "$$" ] || kill "$p" 2>/dev/null || true
+    done
+    rm -f "$PID_FILE"
     (
       while true; do
         do_check
