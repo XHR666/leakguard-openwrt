@@ -3,6 +3,11 @@
 set -eu
 BASE=$(cd "$(dirname "$0")" && pwd)
 [ "$(id -u)" = "0" ] || { echo "run as root"; exit 1; }
+for c in uci nft curl jsonfilter dig; do
+  command -v "$c" >/dev/null 2>&1 || echo "warning: $c not found; install the documented dependency" >&2
+done
+START=0
+[ "${1:-}" = "--start" ] && START=1
 
 cp "$BASE/leakguard" /usr/sbin/leakguard
 chmod 0755 /usr/sbin/leakguard
@@ -29,8 +34,21 @@ fi
 cp "$BASE/leakguard.init" /etc/init.d/leakguard
 chmod 0755 /etc/init.d/leakguard
 /etc/init.d/leakguard enable
-mkdir -p /www/cgi-bin
-cp "$BASE/leakguard-control.cgi" /www/cgi-bin/leakguard
-chmod 0755 /www/cgi-bin/leakguard
-echo "LeakGuard installed. DRY_RUN=1 by default; daemon not started."
-echo "token: /etc/leakguard.token"
+
+# uhttpd document root differs between builds (/www or /www-control).
+UHTTPD_HOME=$(uci -q get uhttpd.main.home 2>/dev/null || true)
+[ -n "$UHTTPD_HOME" ] || UHTTPD_HOME=/www
+[ -d "$UHTTPD_HOME" ] || UHTTPD_HOME=/www
+mkdir -p "$UHTTPD_HOME/cgi-bin"
+cp "$BASE/leakguard-control.cgi" "$UHTTPD_HOME/cgi-bin/leakguard"
+chmod 0755 "$UHTTPD_HOME/cgi-bin/leakguard"
+
+if [ "$START" = "1" ]; then
+  /etc/init.d/leakguard start >/dev/null 2>&1 || true
+fi
+echo "LeakGuard installed. DRY_RUN=1 by default."
+echo "control file: $UHTTPD_HOME/cgi-bin/leakguard"
+echo "control URL:  http://<router>/cgi-bin/leakguard"
+echo "token: /etc/leakguard.token (0600)"
+echo "daemon: $([ "$START" = "1" ] && echo started || echo not-started)"
+echo "next: inspect /tmp/leakguard/leakguard.log before setting DRY_RUN=0." 

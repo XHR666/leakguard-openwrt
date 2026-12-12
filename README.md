@@ -1,64 +1,418 @@
 # LeakGuard for OpenWrt + OpenClash
 
-Standalone, dependency-light egress/DNS consistency guard for OpenClash.
-It intentionally does **not** ship AdGuard Home, the OpenClash Link Android app,
-device subscriptions, or any proxy provider credentials.
+[English](#english) · [简体中文](#简体中文)
 
-## What it does
+Standalone egress/DNS guard for OpenClash. This repository intentionally
+contains **no AdGuard Home, no Android app, no subscription manager, and no
+proxy provider credentials**.
 
-- Periodically compares the observed proxy egress country against the DNS
-  resolver path.
-- Treats a CN egress as a leak while `REQUIRE_PROXY=1` unless direct mode is
-  explicitly active.
-- `DRY_RUN=1` by default: computes and logs `LEAK`/`MISMATCH` without touching
-  nftables.
-- With `DRY_RUN=0`, a mismatch beyond `GRACE_SECONDS` creates a fail-closed
+---
+
+## English
+
+### What it is
+
+LeakGuard periodically checks whether the observed proxy egress is consistent
+with the DNS resolver path. It can enter a fail-closed state and drop LAN →
+WAN forwarding when a mismatch persists. It also supports per-device allow and
+block lists.
+
+- `DRY_RUN=1` by default: report only; no nftables changes.
+- `DRY_RUN=0`: mismatches beyond `GRACE_SECONDS` can create an
   `inet leakguard` forward drop.
 - Device lists:
-  - `/etc/leakguard/allow_ips`: exempt devices, never auto-blocked.
-  - `/etc/leakguard/block_ips`: always blocked from WAN; takes precedence.
-- Explicit `allow`, `block`, `direct` control actions.
+  - `/etc/leakguard/allow_ips` — never auto-blocked;
+  - `/etc/leakguard/block_ips` — always dropped from WAN; takes precedence.
+- Control API: `status`, `check`, `allow`, `block`, `direct`, `lg_get`,
+  `lg_set`.
 
-## Requirements
+### Important scope and app compatibility
 
-- OpenWrt with `nft`, `curl`, `jsonfilter`, `dig`.
+The standalone API is installed at `/cgi-bin/leakguard` and exposes only guard
+actions. It is **not** the full `/cgi-bin/oc` endpoint used by the
+[OpenClash Link Android app](https://github.com/XHR666/openclash-link-android).
+If you want the Android app's full controls, install the router companion from
+that repository. Standalone LeakGuard can be used by scripts, curl, or a
+custom client.
+
+### Requirements
+
+- OpenWrt with `nft`, `curl`, `jsonfilter`, `dig`, and `uci`.
 - OpenClash installed; LeakGuard reads `openclash.config.proxy_mode` and
   `/tmp/oc-direct.active`.
+- uhttpd with CGI support; the installer detects the document root
+  (`/www` or `/www-control`).
 - WAN/LAN interface names in `/etc/leakguard.conf`.
+- Root SSH access to the router.
 
-## Install
+Typical OpenWrt dependency install (package names vary by release):
 
 ```sh
-scp -r leakguard-openwrt root@router:/tmp/
-ssh root@router sh /tmp/leakguard-openwrt/install.sh
+opkg update
+opkg install curl bind-dig
+# nftables/jsonfilter/uhttpd are normally present on OpenWrt 21.02+
 ```
 
-The installer only copies files, creates a token/lists, and enables the init
-script. It does not start the guard or change nftables.
+### Install
 
-## Start (after explicit approval)
+From the release tarball:
 
 ```sh
-uci set openclash.config... # not needed
+scp leakguard-openwrt-1.0.1.tar.gz root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 '
+  cd /tmp &&
+  tar xzf leakguard-openwrt-1.0.1.tar.gz &&
+  cd leakguard-openwrt-1.0.1 &&
+  sh install.sh
+'
+```
+
+Or from a git checkout:
+
+```sh
+scp -r leakguard-openwrt root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 'sh /tmp/leakguard-openwrt/install.sh'
+```
+
+The installer:
+
+- copies `leakguard` to `/usr/sbin/leakguard`;
+- creates `/etc/leakguard.conf`, `/etc/leakguard.token`, and empty allow/block
+  lists if missing;
+- installs `leakguard-control.cgi` into the detected uhttpd
+  `cgi-bin/leakguard`;
+- enables the init script;
+- **does not start the daemon and does not modify nftables** unless you pass
+  `--start`.
+
+To install and start in dry-run immediately:
+
+```sh
+sh install.sh --start
+```
+
+Read the token (never commit or post it):
+
+```sh
+cat /etc/leakguard.token
+```
+
+### Configure
+
+Edit `/etc/leakguard.conf`:
+
+```ini
+WAN_IF=eth1
+LAN_IF=br-lan
+DNS_PORT=5353
+CHECK_INTERVAL=10
+GRACE_SECONDS=30
+ALLOW_SECONDS=600
+DRY_RUN=1
+REQUIRE_PROXY=1
+```
+
+- `WAN_IF` / `LAN_IF`: confirm with `ip route` / `ip link`.
+- `DNS_PORT`: the resolver port for the DNS egress check.
+- `DRY_RUN=1`: always start here.
+- `REQUIRE_PROXY=1`: treat a CN egress as a leak while proxy mode is active.
+
+### First run (dry-run)
+
+```sh
+/usr/sbin/leakguard check
+cat /tmp/leakguard/status.json
+tail -n 50 /tmp/leakguard/leakguard.log
+nft list tables | grep leakguard || echo "no nft table (expected in dry-run)"
+```
+
+The status JSON contains the observed IP/DNS fields and `dry_run`.
+
+### Live fail-closed mode
+
+Only after reviewing dry-run evidence and with an explicit recovery plan:
+
+```sh
+sed -i 's/^DRY_RUN=.*/DRY_RUN=0/' /etc/leakguard.conf
 /etc/init.d/leakguard start
 ```
 
-Start with `DRY_RUN=1`; inspect `/tmp/leakguard/leakguard.log`. Only after the
-router's `whoer`/DNS path is understood should `DRY_RUN=0` be considered.
+Rollback immediately:
 
-## Control API
+```sh
+/etc/init.d/leakguard stop
+nft delete table inet leakguard 2>/dev/null || true
+```
 
-`GET /cgi-bin/leakguard?t=TOKEN&action=status|check|allow|block|lg_get|lg_set`
+A global block drops all non-exempt LAN → WAN forwarding. Router SSH and the
+control API remain reachable through the router itself.
 
-`lg_set&allow_ips=192.168.1.10,192.168.1.11&block_ips=192.168.1.12`
+### Device lists
 
-The token is `/etc/leakguard.token` (0600). The endpoint is LAN-only by uhttpd.
+- `allow_ips`: devices that must never be auto-blocked.
+- `block_ips`: devices always blocked from WAN; block wins over allow.
 
-## Safety
+Use the API or edit files (one IP per line):
 
-- Default is dry-run.
-- A global block can cut WAN for every non-exempt LAN device. Keep a local
-  console or a physical recovery path.
-- Device block rules apply even when no global leak is active.
-- The project is independent and MIT licensed; no affiliation with OpenClash,
-  Mihomo, AdGuard, or Proxly.
+```sh
+curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_get'
+curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_set&allow_ips=192.168.1.10&block_ips=192.168.1.20'
+```
+
+### Control API
+
+Base URL: `http://<router>/cgi-bin/leakguard?t=<token>`
+
+| action | meaning |
+|---|---|
+| `status` | current status JSON |
+| `check` | run one check |
+| `allow` | allow traffic for `ALLOW_SECONDS`; removes block |
+| `block` | create a global block now |
+| `direct` | mark OpenClash direct mode and remove block |
+| `lg_get` | allow/block lists + DHCP leases |
+| `lg_set` | replace `allow_ips` / `block_ips` |
+
+Example:
+
+```sh
+TOKEN=$(cat /etc/leakguard.token)   # run on the router
+curl "http://127.0.0.1/cgi-bin/leakguard?t=$TOKEN&action=status"
+```
+
+### Upgrade
+
+Re-run the installer over the existing installation. The token, config, and
+device lists are preserved. Then restart:
+
+```sh
+/etc/init.d/leakguard restart
+```
+
+### Uninstall
+
+```sh
+sh uninstall.sh
+```
+
+This removes binaries/API and disables the service. `/etc/leakguard.conf`,
+`/etc/leakguard.token`, and device lists are preserved; delete them explicitly
+if you no longer need them.
+
+### Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| API 404 | uhttpd document root/CGI config; try both `/www` and `/www-control` |
+| API 403/empty | token mismatch; token file is 0600 |
+| check says `UNKNOWN` | daemon has not run; run `leakguard check` |
+| `nft: command not found` | install nftables; rerun dry-run first |
+| DNS/egress check wrong | confirm `WAN_IF`, `LAN_IF`, `DNS_PORT`, OpenClash/proxy state |
+| No device list changes | call `lg_set`, then `check`/restart; verify `/etc/leakguard/*_ips` |
+
+### Security
+
+- Start in dry-run.
+- Never expose the CGI endpoint to the internet.
+- Keep a local console/physical recovery path before enabling live blocking.
+- A single DNS/egress oracle is a heuristic, not proof of leak-free operation.
+- Token and config files should remain `0600`.
+
+### License
+
+MIT. See [`LICENSE`](LICENSE).
+
+---
+
+## 简体中文
+
+### 项目是什么
+
+LeakGuard 是 OpenClash 的独立出口/DNS 一致性守护工具。本仓库明确**不包含
+AdGuard Home、Android App、订阅管理和机场凭据**。
+
+- 默认 `DRY_RUN=1`：只检测并写日志，不改 nftables。
+- `DRY_RUN=0`：持续不一致超过 `GRACE_SECONDS` 后可创建
+  `inet leakguard` 的 forward drop。
+- 设备名单：
+  - `/etc/leakguard/allow_ips`：永不被自动断网；
+  - `/etc/leakguard/block_ips`：始终禁止 WAN，优先级更高。
+- 控制 API：`status`、`check`、`allow`、`block`、`direct`、`lg_get`、`lg_set`。
+
+### 重要范围 / App 兼容性
+
+独立版 API 安装在 `/cgi-bin/leakguard`，只提供 LeakGuard 动作。它**不是**
+[OpenClash Link Android App](https://github.com/XHR666/openclash-link-android)
+使用的完整 `/cgi-bin/oc` 后端。要使用 App 的全部控制功能，请安装 App 仓库
+里的 `router/`。独立版适合脚本、curl 或自建客户端。
+
+### 运行前提
+
+- OpenWrt，包含 `nft`、`curl`、`jsonfilter`、`dig`、`uci`。
+- 已安装 OpenClash；LeakGuard 会读取 `openclash.config.proxy_mode` 和
+  `/tmp/oc-direct.active`。
+- uhttpd 开启 CGI；安装脚本会自动识别 `/www` 或 `/www-control` 根目录。
+- 在 `/etc/leakguard.conf` 中填写正确的 WAN/LAN 接口名。
+- 路由器 root SSH。
+
+常见 OpenWrt 依赖安装（包名随版本略有差异）：
+
+```sh
+opkg update
+opkg install curl bind-dig
+# OpenWrt 21.02+ 通常已带 nftables/jsonfilter/uhttpd
+```
+
+### 安装
+
+从 Release tar 包：
+
+```sh
+scp leakguard-openwrt-1.0.1.tar.gz root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 '
+  cd /tmp &&
+  tar xzf leakguard-openwrt-1.0.1.tar.gz &&
+  cd leakguard-openwrt-1.0.1 &&
+  sh install.sh
+'
+```
+
+或从 git 检出：
+
+```sh
+scp -r leakguard-openwrt root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 'sh /tmp/leakguard-openwrt/install.sh'
+```
+
+安装脚本会：
+
+- 复制 `/usr/sbin/leakguard`；
+- 创建 `/etc/leakguard.conf`、`/etc/leakguard.token` 和空的允许/阻断名单；
+- 复制 CGI 到检测到的 uhttpd `cgi-bin/leakguard`；
+- 启用 init 服务；
+- **默认不启动守护进程、不修改 nftables**，除非加 `--start`。
+
+安装后立即以 dry-run 启动：
+
+```sh
+sh install.sh --start
+```
+
+读取 token（不要提交或发到公开处）：
+
+```sh
+cat /etc/leakguard.token
+```
+
+### 配置
+
+编辑 `/etc/leakguard.conf`：
+
+```ini
+WAN_IF=eth1
+LAN_IF=br-lan
+DNS_PORT=5353
+CHECK_INTERVAL=10
+GRACE_SECONDS=30
+ALLOW_SECONDS=600
+DRY_RUN=1
+REQUIRE_PROXY=1
+```
+
+- `WAN_IF`/`LAN_IF`：用 `ip route`/`ip link` 确认。
+- `DRY_RUN=1`：第一次务必从 dry-run 开始。
+- `REQUIRE_PROXY=1`：代理开启时，CN 出口会被视为泄漏。
+
+### 第一次运行（dry-run）
+
+```sh
+/usr/sbin/leakguard check
+cat /tmp/leakguard/status.json
+tail -n 50 /tmp/leakguard/leakguard.log
+nft list tables | grep leakguard || echo "没有 nft 表（dry-run 预期）"
+```
+
+### 正式 fail-closed
+
+只有在确认 dry-run 证据、并准备好恢复路径后：
+
+```sh
+sed -i 's/^DRY_RUN=.*/DRY_RUN=0/' /etc/leakguard.conf
+/etc/init.d/leakguard start
+```
+
+立即回滚：
+
+```sh
+/etc/init.d/leakguard stop
+nft delete table inet leakguard 2>/dev/null || true
+```
+
+全局阻断会断开所有未被允许的 LAN → WAN 转发；路由器的 SSH/控制 API 仍
+可通过路由器本身访问。
+
+### 设备名单
+
+- `allow_ips`：不允许被自动断网的设备。
+- `block_ips`：始终禁止 WAN，优先于 allow。
+
+通过 API：
+
+```sh
+curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_get'
+curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_set&allow_ips=192.168.1.10&block_ips=192.168.1.20'
+```
+
+### 控制 API
+
+基础地址：`http://<router>/cgi-bin/leakguard?t=<token>`
+
+| action | 含义 |
+|---|---|
+| `status` | 当前状态 JSON |
+| `check` | 立即检测一次 |
+| `allow` | 在 `ALLOW_SECONDS` 内放行并移除阻断 |
+| `block` | 立即创建全局阻断 |
+| `direct` | 标记 OpenClash 直连模式并移除阻断 |
+| `lg_get` | 允许/阻断名单 + DHCP 租约 |
+| `lg_set` | 替换 `allow_ips` / `block_ips` |
+
+### 升级
+
+对现有安装重新运行安装脚本；token、配置和名单会保留。然后重启：
+
+```sh
+/etc/init.d/leakguard restart
+```
+
+### 卸载
+
+```sh
+sh uninstall.sh
+```
+
+会移除二进制/API 并禁用服务；`/etc/leakguard.conf`、token 和设备名单保留，
+如不再需要请自行删除。
+
+### 常见问题
+
+| 现象 | 检查 |
+|---|---|
+| API 404 | uhttpd 根目录/CGI 配置；尝试 `/www` 与 `/www-control` |
+| API 403/空 | token 不匹配；token 文件权限 0600 |
+| `UNKNOWN` | 守护进程还没运行；先执行 `leakguard check` |
+| `nft: command not found` | 安装 nftables，先回 dry-run |
+| DNS/出口检测不对 | 确认 `WAN_IF`、`LAN_IF`、`DNS_PORT`、OpenClash 状态 |
+| 名单不生效 | 调用 `lg_set` 后执行 `check`/重启，检查 `/etc/leakguard/*_ips` |
+
+### 安全
+
+- 必须从 dry-run 开始。
+- 不要把 CGI 暴露到公网。
+- 开 live blocking 前保留本地 console/物理恢复路径。
+- 单一 DNS/出口观测是启发式，不是无泄漏保证。
+- token 和配置保持 `0600`。
+
+### 许可证
+
+MIT，见 [`LICENSE`](LICENSE)。
