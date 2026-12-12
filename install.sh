@@ -43,6 +43,21 @@ mkdir -p "$UHTTPD_HOME/cgi-bin"
 cp "$BASE/leakguard-control.cgi" "$UHTTPD_HOME/cgi-bin/leakguard"
 chmod 0755 "$UHTTPD_HOME/cgi-bin/leakguard"
 
+# LuCI page (OpenWrt 21.02+ LuCI JS). It is optional but recommended.
+LUCI_BASE="$BASE/luci-app-leakguard"
+if [ -d "$LUCI_BASE" ] && [ -d /www/luci-static/resources ]; then
+  mkdir -p /www/luci-static/resources/view/leakguard
+  mkdir -p /usr/share/luci/menu.d /usr/share/rpcd/acl.d
+  cp "$LUCI_BASE/htdocs/luci-static/resources/view/leakguard/overview.js" \
+     /www/luci-static/resources/view/leakguard/overview.js
+  cp "$LUCI_BASE/root/usr/share/luci/menu.d/luci-app-leakguard.json" \
+     /usr/share/luci/menu.d/luci-app-leakguard.json
+  cp "$LUCI_BASE/root/usr/share/rpcd/acl.d/luci-app-leakguard.json" \
+     /usr/share/rpcd/acl.d/luci-app-leakguard.json
+  rm -f /tmp/luci-indexcache /tmp/luci-indexcache.json
+  [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1 || true
+fi
+
 if [ "$START" = "1" ]; then
   /etc/init.d/leakguard start >/dev/null 2>&1 || true
 fi

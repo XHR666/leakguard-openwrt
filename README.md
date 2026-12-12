@@ -58,11 +58,11 @@ opkg install curl bind-dig
 From the release tarball:
 
 ```sh
-scp leakguard-openwrt-1.0.1.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.1.0.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.0.1.tar.gz &&
-  cd leakguard-openwrt-1.0.1 &&
+  tar xzf leakguard-openwrt-1.1.0.tar.gz &&
+  cd leakguard-openwrt-1.1.0 &&
   sh install.sh
 '
 ```
@@ -158,6 +158,16 @@ Use the API or edit files (one IP per line):
 curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_get'
 curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_set&allow_ips=192.168.1.10&block_ips=192.168.1.20'
 ```
+
+### LuCI page
+
+On OpenWrt 21.02+ with LuCI JS, the installer adds **Services → LeakGuard**
+(status, token, DHCP leases, log, check/allow/block buttons). Open:
+
+`http://<router>/cgi-bin/luci/admin/services/leakguard`
+
+If the menu item does not appear, clear `/tmp/luci-indexcache` and restart
+rpcd; reload LuCI. On older Lua-only LuCI, use the CGI API directly.
 
 ### Control API
 
@@ -268,11 +278,11 @@ opkg install curl bind-dig
 从 Release tar 包：
 
 ```sh
-scp leakguard-openwrt-1.0.1.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.1.0.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.0.1.tar.gz &&
-  cd leakguard-openwrt-1.0.1 &&
+  tar xzf leakguard-openwrt-1.1.0.tar.gz &&
+  cd leakguard-openwrt-1.1.0 &&
   sh install.sh
 '
 ```
@@ -362,6 +372,17 @@ nft delete table inet leakguard 2>/dev/null || true
 curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_get'
 curl 'http://192.168.1.1/cgi-bin/leakguard?t=TOKEN&action=lg_set&allow_ips=192.168.1.10&block_ips=192.168.1.20'
 ```
+
+### LuCI 侧边栏
+
+在 OpenWrt 21.02+ 的 LuCI JS 上，安装脚本会新增
+**服务 → LeakGuard** 页面，可查看状态、token、DHCP 租约、日志，并执行
+检查/放行/阻断。打开：
+
+`http://<路由器>/cgi-bin/luci/admin/services/leakguard`
+
+如果菜单没出现，清理 `/tmp/luci-indexcache` 并重启 rpcd，再刷新 LuCI。
+更老的纯 Lua LuCI 请直接使用 CGI API。
 
 ### 控制 API
 

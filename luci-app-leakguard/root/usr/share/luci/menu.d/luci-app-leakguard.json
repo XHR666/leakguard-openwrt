@@ -1,0 +1,13 @@
+{
+	"admin/services/leakguard": {
+		"title": "LeakGuard",
+		"order": 80,
+		"action": {
+			"type": "view",
+			"path": "leakguard/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-leakguard" ]
+		}
+	}
+}

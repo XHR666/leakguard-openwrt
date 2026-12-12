@@ -1,0 +1,13 @@
+{
+	"luci-app-leakguard": {
+		"description": "LeakGuard status, token and log",
+		"read": {
+			"file": [
+				"/tmp/leakguard/status.json",
+				"/tmp/leakguard/leakguard.log",
+				"/etc/leakguard.token",
+				"/tmp/dhcp.leases"
+			]
+		}
+	}
+}
