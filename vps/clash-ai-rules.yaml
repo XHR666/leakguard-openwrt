@@ -1,0 +1,23 @@
+# Merge this group and these rules into an existing Mihomo/OpenClash YAML.
+# The group is manual-only: no url-test and no fallback, so the AI egress IP
+# cannot silently move. Import the generated proxies first.
+proxy-groups:
+  - name: AI-VPS
+    type: select
+    proxies:
+      - VPS-Hy2
+      - VPS-Reality
+
+rules:
+  - DOMAIN-SUFFIX,openai.com,AI-VPS
+  - DOMAIN-SUFFIX,chatgpt.com,AI-VPS
+  - DOMAIN-SUFFIX,oaistatic.com,AI-VPS
+  - DOMAIN-SUFFIX,oaiusercontent.com,AI-VPS
+  - DOMAIN-SUFFIX,openai.org,AI-VPS
+  - DOMAIN-SUFFIX,sora.com,AI-VPS
+  - DOMAIN-SUFFIX,chat.com,AI-VPS
+  - DOMAIN-SUFFIX,claude.ai,AI-VPS
+  - DOMAIN-SUFFIX,anthropic.com,AI-VPS
+  - DOMAIN-SUFFIX,claudeusercontent.com,AI-VPS
+  - DOMAIN-SUFFIX,perplexity.ai,AI-VPS
+  - DOMAIN-SUFFIX,perplexity.com,AI-VPS

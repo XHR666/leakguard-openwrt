@@ -35,6 +35,12 @@ If you want the Android app's full controls, install the router companion from
 that repository. Standalone LeakGuard can be used by scripts, curl, or a
 custom client.
 
+### Self-hosted VPS (optional)
+
+This repository also carries a generic sing-box VPS deployment under
+[`vps/`](vps/README.md) for Hysteria2 + VLESS-Reality. It is independent of the
+guard itself and contains no provider credentials.
+
 ### Requirements
 
 - OpenWrt with `nft`, `curl`, `jsonfilter`, `dig`, and `uci`.
@@ -255,6 +261,11 @@ AdGuard Home、Android App、订阅管理和机场凭据**。
 [OpenClash Link Android App](https://github.com/XHR666/openclash-link-android)
 使用的完整 `/cgi-bin/oc` 后端。要使用 App 的全部控制功能，请安装 App 仓库
 里的 `router/`。独立版适合脚本、curl 或自建客户端。
+
+### 自建 VPS（可选）
+
+本仓库还包含一个通用的 sing-box VPS 部署模块 [`vps/`](vps/README.md)，
+用于 Hysteria2 + VLESS-Reality；它与 LeakGuard 本体独立，不含商家凭据。
 
 ### 运行前提
 
