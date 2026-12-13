@@ -64,11 +64,11 @@ opkg install curl bind-dig
 From the release tarball:
 
 ```sh
-scp leakguard-openwrt-1.1.1.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.1.2.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.1.1.tar.gz &&
-  cd leakguard-openwrt-1.1.1 &&
+  tar xzf leakguard-openwrt-1.1.2.tar.gz &&
+  cd leakguard-openwrt-1.1.2 &&
   sh install.sh
 '
 ```
@@ -289,11 +289,11 @@ opkg install curl bind-dig
 从 Release tar 包：
 
 ```sh
-scp leakguard-openwrt-1.1.1.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.1.2.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.1.1.tar.gz &&
-  cd leakguard-openwrt-1.1.1 &&
+  tar xzf leakguard-openwrt-1.1.2.tar.gz &&
+  cd leakguard-openwrt-1.1.2 &&
   sh install.sh
 '
 ```
