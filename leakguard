@@ -236,6 +236,7 @@ case "$1" in
     write_int_file 0 "$MATCH_FILE"
     remove_block
     apply_device_rules
+    do_check
     log "allow until $(cat "$ALLOWED_UNTIL_FILE")"
     echo '{"ok":true,"action":"allow"}'
     ;;
@@ -248,6 +249,7 @@ case "$1" in
     write_int_file 1 "$BLOCKED_FILE"
     write_int_file 0 "$MATCH_FILE"
     apply_block
+    do_check
     log "manual block"
     echo '{"ok":true,"action":"block"}'
     ;;
@@ -260,12 +262,7 @@ case "$1" in
     ;;
   start)
     mkdir -p "$STATE_DIR"
-    # A previous version/install may have left a loop without a valid pid file.
-    # Stop only other copies of this executable; never kill the caller itself.
-    for p in $(ps w 2>/dev/null | awk '/[l]eakguard start/ {print $1}'); do
-      [ "$p" = "$$" ] || kill "$p" 2>/dev/null || true
-    done
-    rm -f "$PID_FILE"
+    if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then echo "already running"; exit 0; fi
     (
       while true; do
         do_check

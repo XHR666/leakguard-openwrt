@@ -1,3 +1,6 @@
 *.token
 leakguard.conf
 state/
+
+__pycache__/
+*.pyc
