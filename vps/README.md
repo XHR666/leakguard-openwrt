@@ -118,6 +118,21 @@ sh test-build-multi-source.sh
 
 The output contains source credentials: keep it `0600`, never commit it.
 
+### Live router verification
+
+Run on the router (or via SSH) with values supplied by the environment; the
+script never embeds IPs, controller secrets, or proxy credentials:
+
+```sh
+CLASH_API=http://127.0.0.1:9090 CLASH_SECRET=... \
+PROXY_URL=http://127.0.0.1:7890 VPS_IP=203.0.113.10 \
+sh verify-router.sh
+```
+
+It checks that `Main-Select` can switch to the VPS source, compares the
+observed egress with `VPS_IP`, checks the AI trace egress, and restores the
+previous `Main-Select` value on exit.
+
 ### OpenClash / Mihomo integration
 
 1. Merge the two generated proxies into your config.
