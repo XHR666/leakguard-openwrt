@@ -143,6 +143,23 @@ previous `Main-Select` value on exit.
 5. Keep DNS Fake-IP/TUN/UDP settings consistent with your router; verify DNS
    and WebRTC independently.
 
+### Global mode
+
+Mihomo global mode ignores rules and uses the built-in `GLOBAL` selector; a
+persisted `GLOBAL` choice may still point at an old airport. The Android app
+pins `GLOBAL` to `VPS-Select` on connect/switch in global mode, and the router
+backend does the same. Older clients must select `GLOBAL -> VPS-Select`
+manually before testing WebRTC.
+
+### TLS RTT vs TCP RTT
+
+An L4 proxy terminates TCP at the local/exit proxy while TLS stays end-to-end,
+so measured TCP RTT can differ from TLS RTT. Detectors such as Whoer treat that
+difference as an "L4 relay" signal, not as proof that TLS is decrypted. A real
+MITM would fail certificate validation unless a trusted root was installed.
+Hysteria2/VLESS/TProxy cannot remove this signal; an L3 tunnel (WireGuard) or
+direct connection is required if that check must pass.
+
 ### Security notes
 
 - Hysteria2 uses a self-signed certificate; clients must verify/accept the
