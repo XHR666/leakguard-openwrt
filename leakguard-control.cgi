@@ -20,12 +20,26 @@ case "$action" in
   status)
     [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE" || printf '{"ok":true,"leak_state":"UNKNOWN","blocked":false}\n'
     ;;
-  check) "$BIN" check >/dev/null 2>&1 || true; printf '{"ok":true}\n' ;;
-  allow) "$BIN" allow >/dev/null 2>&1 || true; printf '{"ok":true,"action":"allow"}\n' ;;
-  block) "$BIN" block >/dev/null 2>&1 || true; printf '{"ok":true,"action":"block"}\n' ;;
-  direct)
-    "$BIN" direct 1 >/dev/null 2>&1 || true
-    printf '{"ok":true,"action":"direct"}\n'
+  check|allow|block|direct)
+    cmd="$action"
+    mkdir -p /tmp/leakguard
+    "$BIN" "$cmd" >/tmp/leakguard/ui-cmd.out 2>&1
+    rc=$?
+    sleep 0.3
+    if [ -f "$STATUS_FILE" ]; then st=$(cat "$STATUS_FILE" 2>/dev/null); else st='{}'; fi
+    [ -n "$st" ] || st='{}'
+    verified=true
+    case "$cmd" in
+      block) printf '%s' "$st" | grep -q '"blocked":true' || verified=false ;;
+      allow) printf '%s' "$st" | grep -q '"blocked":false' || verified=false ;;
+      check) : ;;
+    esac
+    printf '%s action=%s rc=%s verified=%s\n' "$(date -Is)" "$cmd" "$rc" "$verified" >> /tmp/leakguard/ui-actions.log
+    if [ "$rc" -ne 0 ]; then
+      printf '{"ok":false,"error":"%s failed","action":"%s","rc":%s,"verified":false,"status":%s}\n' "$cmd" "$cmd" "$rc" "$st"
+    else
+      printf '{"ok":true,"action":"%s","rc":%s,"verified":%s,"status":%s}\n' "$cmd" "$rc" "$verified" "$st"
+    fi
     ;;
   lg_get)
     printf '{"ok":true,"allow_ips":['
@@ -63,7 +77,10 @@ case "$action" in
     write_ips /etc/leakguard/allow_ips "$(q allow_ips)"
     write_ips /etc/leakguard/block_ips "$(q block_ips)"
     "$BIN" apply >/dev/null 2>&1 || true
-    printf '{"ok":true,"action":"lg_set"}\n'
+    sleep 0.2
+    if [ -f "$STATUS_FILE" ]; then st=$(cat "$STATUS_FILE" 2>/dev/null); else st='{}'; fi
+    [ -n "$st" ] || st='{}'
+    printf '{"ok":true,"action":"lg_set","status":%s}\n' "$st"
     ;;
   *) printf '{"ok":false,"error":"unknown action"}\n' ;;
 esac
