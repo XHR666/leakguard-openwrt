@@ -18,7 +18,7 @@ q() { urldecode "$(printf '%s\n' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=/
 action=$(q action)
 case "$action" in
   status)
-    [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE" || printf '{"ok":true,"leak_state":"UNKNOWN","blocked":false}\n'
+    [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE" || printf '{"ok":true,"leak_state":"UNKNOWN","blocked":false,"recoverable":false,"egress_ip":"","egress_loc":"","dns_ip":"","dns_geo":"","mismatch":false,"mismatch_count":0,"rx_bps":0,"tx_bps":0,"proxy_source":"unknown","proxy_source_label":"未知","proxy_chain":"","proxy_node":"","proxy_type":""}\n'
     ;;
   check|allow|block|direct)
     cmd="$action"

@@ -30,6 +30,24 @@ return view.extend({
 			var map = { OK: '正常', ALLOWED: '已允许', MISMATCH: '不一致', BLOCKED: '已阻断', UNKNOWN: '未知' };
 			return map[s] || text(s);
 		}
+		function proxySourceText(s) {
+			var map = { self_vps: '自建 VPS', airport: '机场', direct: '直连', unknown: '未知' };
+			if (s.proxy_source === undefined || s.proxy_source === null || s.proxy_source === '') return '—';
+			var key = String(s.proxy_source);
+			var label = (s.proxy_source_label !== undefined && s.proxy_source_label !== null && s.proxy_source_label !== '')
+				? String(s.proxy_source_label) : (map[key] || '未知');
+			return label + '（' + key + '）';
+		}
+		function proxyChainText(s) {
+			var chain = text(s.proxy_chain);
+			var node = text(s.proxy_node);
+			var type = text(s.proxy_type);
+			var parts = [];
+			if (chain !== '—') parts.push('链路: ' + chain);
+			if (node !== '—') parts.push('节点: ' + node);
+			if (type !== '—') parts.push('类型: ' + type);
+			return parts.length ? parts.join('；') : '—';
+		}
 		function line(s) { return String(s || '').slice(-16000); }
 
 		function api(action) {
@@ -72,6 +90,8 @@ return view.extend({
 		var rowDryRun = E('td', { 'class': 'td' });
 		var rowRecoverable = E('td', { 'class': 'td' });
 		var rowMode = E('td', { 'class': 'td' });
+		var rowProxySource = E('td', { 'class': 'td' });
+		var rowProxyChain = E('td', { 'class': 'td' });
 
 		function renderStatus(s) {
 			s = s || {};
@@ -83,6 +103,8 @@ return view.extend({
 			rowDryRun.textContent = yesno(s.dry_run);
 			rowRecoverable.textContent = yesno(s.recoverable);
 			rowMode.textContent = text(s.proxy_mode);
+			rowProxySource.textContent = proxySourceText(s);
+			rowProxyChain.textContent = proxyChainText(s);
 			lastRefresh.textContent = '状态读取时间: ' + (s.ts ? new Date(s.ts * 1000).toLocaleString() : '未知') + '；来自路由器 status.json';
 		}
 		renderStatus(status);
@@ -95,7 +117,9 @@ return view.extend({
 			E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, '出口/DNS 不一致'), rowMismatch]),
 			E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, 'Dry-run 模式'), rowDryRun]),
 			E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, '可恢复'), rowRecoverable]),
-			E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, '代理模式'), rowMode])
+			E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, '代理模式'), rowMode]),
+			E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, '当前代理来源'), rowProxySource]),
+			E('tr', { 'class': 'tr' }, [E('td', { 'class': 'td' }, '代理链路 / 节点'), rowProxyChain])
 		]);
 
 		var logPre = E('pre', { 'style': 'white-space:pre-wrap;max-height:240px;overflow:auto;font-size:12px' }, '（空）');

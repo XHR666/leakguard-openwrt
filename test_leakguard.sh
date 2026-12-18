@@ -11,6 +11,10 @@ export LEAKGUARD_STATE_DIR="$TMP/state"
 export PATH="$BIN:$PATH"
 export NFT_LOG="$TMP/nft.log"
 export CURL_MODE="${CURL_MODE:-mismatch}"
+export OC_JSON_DIR="$TMP/oc"
+export LEAKGUARD_VPS_NODES_FILE="$TMP/oc/vps-nodes.yaml"
+export LEAKGUARD_DIRECT_FLAG="$TMP/oc-direct.active"
+mkdir -p "$OC_JSON_DIR"
 : > "$NFT_LOG"
 
 cat > "$LEAKGUARD_CONF" <<EOF
@@ -26,6 +30,17 @@ EOF
 cat > "$BIN/curl" <<'EOF'
 #!/bin/sh
 case "$*" in
+  *http://127.0.0.1:*/proxies*)
+    case "${OC_API_MODE:-fail}" in
+      vps) cat "$OC_JSON_DIR/vps.json" ;;
+      vpsfile) cat "$OC_JSON_DIR/vpsfile.json" ;;
+      vpsprovider) cat "$OC_JSON_DIR/vpsprovider.json" ;;
+      airport) cat "$OC_JSON_DIR/airport.json" ;;
+      directnode) cat "$OC_JSON_DIR/directnode.json" ;;
+      unauth) printf '{"message":"Unauthorized"}\n' ;;
+      fail) exit 7 ;;
+      *) printf '' ;;
+    esac ;;
   *cdn-cgi/trace*) printf 'ip=1.2.3.4\nloc=SG\n' ;;
   *ip-api.com/json/*)
     if [ "${CURL_MODE:-mismatch}" = "match" ]; then echo '{"countryCode":"SG"}'; else echo '{"countryCode":"TW"}'; fi ;;
@@ -40,23 +55,125 @@ cat > "$BIN/dig" <<'EOF'
 echo 5.6.7.8
 EOF
 cat > "$BIN/jsonfilter" <<'EOF'
-#!/bin/sh
-cat >/dev/null
-case "$*" in
-  *dns.ip*) echo 5.6.7.8 ;;
-  *dns.geo*)
-    if [ "${CURL_MODE:-mismatch}" = "match" ]; then echo Singapore; else echo Taiwan; fi ;;
-  *countryCode*)
-    if [ "${CURL_MODE:-mismatch}" = "match" ]; then echo SG; else echo TW; fi ;;
-  *) echo "" ;;
-esac
+#!/usr/bin/env python3
+import json, sys
+
+def parse_path(expr):
+    if not expr.startswith('@'):
+        raise ValueError('bad expression')
+    i, n, parts = 1, len(expr), []
+    while i < n:
+        c = expr[i]
+        if c == '.':
+            i += 1
+            start = i
+            while i < n and expr[i] not in '.[':
+                i += 1
+            if i == start:
+                raise ValueError('empty key')
+            parts.append(expr[start:i])
+        elif c == '[':
+            i += 1
+            if i < n and expr[i] in '"\'':
+                quote = expr[i]
+                i += 1
+                buf = []
+                while i < n:
+                    ch = expr[i]
+                    if ch == '\\' and i + 1 < n:
+                        buf.append(expr[i + 1]); i += 2; continue
+                    if ch == quote:
+                        i += 1
+                        break
+                    buf.append(ch); i += 1
+                if i >= n or expr[i] != ']':
+                    raise ValueError('missing ]')
+                i += 1
+                parts.append(''.join(buf))
+            else:
+                start = i
+                while i < n and expr[i] != ']':
+                    i += 1
+                if i >= n:
+                    raise ValueError('missing ]')
+                parts.append(int(expr[start:i]))
+                i += 1
+        else:
+            raise ValueError('bad syntax')
+    return parts
+
+def main():
+    args = sys.argv[1:]
+    expr = infile = None
+    i = 0
+    while i < len(args):
+        if args[i] == '-i':
+            i += 1
+            infile = args[i]
+        elif args[i] == '-e':
+            i += 1
+            expr = args[i]
+        i += 1
+    if not expr:
+        sys.exit(1)
+    try:
+        if infile:
+            with open(infile, encoding='utf-8') as f:
+                data = json.load(f)
+        else:
+            data = json.load(sys.stdin)
+        for part in parse_path(expr):
+            data = data[part]
+    except Exception:
+        sys.exit(1)
+    if data is None:
+        sys.exit(1)
+    if isinstance(data, bool):
+        print('true' if data else 'false')
+    elif isinstance(data, (dict, list)):
+        print(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
+    else:
+        print(data)
+
+main()
 EOF
 cat > "$BIN/nft" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$NFT_LOG"
 exit 0
 EOF
-chmod 0755 "$BIN/curl" "$BIN/dig" "$BIN/jsonfilter" "$BIN/nft"
+cat > "$BIN/uci" <<'EOF'
+#!/bin/sh
+key=$3
+case "$key" in
+  openclash.config.proxy_mode) printf '%s\n' "${OC_PROXY_MODE:-rule}" ;;
+  openclash.config.cn_port) printf '%s\n' "${OC_CN_PORT:-9090}" ;;
+  openclash.config.dashboard_password) printf '%s\n' "${OC_DASHBOARD_PASSWORD:-offline-test-secret}" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod 0755 "$BIN/curl" "$BIN/dig" "$BIN/jsonfilter" "$BIN/nft" "$BIN/uci"
+
+cat > "$OC_JSON_DIR/vps.json" <<'EOF'
+{"proxies":{"Main-Select":{"type":"Selector","now":"VPS-Select","all":["VPS-Select","Airport-Select"]},"VPS-Select":{"type":"Selector","now":"VPS-Hy2","all":["VPS-Hy2","VPS-Reality"]},"VPS-Hy2":{"type":"Hysteria2"},"VPS-Reality":{"type":"Vless"},"Airport-Select":{"type":"Selector","now":"Airport-HK","all":["Airport-HK"]},"Airport-HK":{"type":"Vmess"},"DIRECT":{"type":"Direct"}}}
+EOF
+cat > "$OC_JSON_DIR/airport.json" <<'EOF'
+{"proxies":{"Main-Select":{"type":"Selector","now":"Airport-Select","all":["VPS-Select","Airport-Select"]},"VPS-Select":{"type":"Selector","now":"VPS-Hy2","all":["VPS-Hy2"]},"VPS-Hy2":{"type":"Hysteria2"},"Airport-Select":{"type":"Selector","now":"Airport-JP","all":["Airport-JP","Airport-HK"]},"Airport-JP":{"type":"Vmess"}}}
+EOF
+cat > "$OC_JSON_DIR/vpsfile.json" <<'EOF'
+{"proxies":{"Main-Select":{"type":"Selector","now":"Custom-Select","all":["Custom-Select"]},"Custom-Select":{"type":"Selector","now":"Edge-Hy2","all":["Edge-Hy2"]},"Edge-Hy2":{"type":"Hysteria2"}}}
+EOF
+cat > "$OC_JSON_DIR/vpsprovider.json" <<'EOF'
+{"proxies":{"Main-Select":{"type":"Selector","now":"VPS-Select","all":["VPS-Select"]},"VPS-Select":{"type":"Selector","now":"VPS-Hy2","all":["VPS-Hy2"]}}}
+EOF
+cat > "$OC_JSON_DIR/directnode.json" <<'EOF'
+{"proxies":{"Main-Select":{"type":"Selector","now":"DIRECT","all":["DIRECT"]},"DIRECT":{"type":"Direct"}}}
+EOF
+cat > "$LEAKGUARD_VPS_NODES_FILE" <<'EOF'
+proxies:
+  - name: "Edge-Hy2"
+    type: hysteria2
+EOF
 
 python3 - "$BASE/leakguard" "$TMP/state/status.json" <<'PY'
 import json, subprocess, sys, os
@@ -134,3 +251,91 @@ if grep -q 'add table inet leakguard' "$NFT_LOG"; then
   exit 1
 fi
 echo 'ok: dry-run left nft untouched'
+
+# Proxy source resolution through the OpenClash/Mihomo external controller API.
+python3 - "$BASE/leakguard" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+script = sys.argv[1]
+
+def run(api_mode, proxy_mode='rule', status_only=False):
+    env = os.environ.copy()
+    env['OC_API_MODE'] = api_mode
+    env['OC_PROXY_MODE'] = proxy_mode
+    env['CURL_MODE'] = 'match'
+    state = tempfile.mkdtemp(prefix='lg-proxy-')
+    env['LEAKGUARD_STATE_DIR'] = state
+    env['LEAKGUARD_DIRECT_FLAG'] = os.path.join(state, 'direct.active')
+    if status_only:
+        r = subprocess.run(['/bin/sh', script, 'status'], env=env, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return json.loads(r.stdout)
+    subprocess.run(['/bin/sh', script, 'check'], env=env, check=True,
+                   stdout=subprocess.DEVNULL)
+    with open(os.path.join(state, 'status.json')) as f:
+        return json.load(f)
+
+def expect(cond, msg):
+    if not cond:
+        raise SystemExit('FAIL: ' + msg)
+    print('ok:', msg)
+
+s = run('vps')
+expect(s['proxy_source'] == 'self_vps', 'VPS chain classified as self_vps')
+expect(s['proxy_source_label'] == '自建 VPS', 'VPS label is 自建 VPS')
+expect(s['proxy_chain'] == 'Main-Select → VPS-Select → VPS-Hy2',
+       'VPS chain contains selectors and final node')
+expect(s['proxy_node'] == 'VPS-Hy2' and s['proxy_type'] == 'hysteria2',
+       'VPS final node/type')
+expect(s['egress_ip'] == '1.2.3.4' and s['proxy_mode'] == 'rule',
+       'existing egress fields still populated')
+
+s = run('airport')
+expect(s['proxy_source'] == 'airport', 'airport chain classified as airport')
+expect(s['proxy_source_label'] == '机场', 'airport label is 机场')
+expect(s['proxy_chain'] == 'Main-Select → Airport-Select → Airport-JP',
+       'airport chain contains selectors and final node')
+expect(s['proxy_node'] == 'Airport-JP' and s['proxy_type'] == 'vmess',
+       'airport final node/type')
+
+s = run('vpsfile')
+expect(s['proxy_source'] == 'self_vps',
+       'node listed in vps-nodes.yaml classified as self_vps')
+expect(s['proxy_node'] == 'Edge-Hy2', 'vps-nodes.yaml match uses final node name')
+
+s = run('vpsprovider')
+expect(s['proxy_source'] == 'self_vps',
+       'provider-backed VPS node still classified self_vps')
+expect(s['proxy_chain'] == 'Main-Select → VPS-Select → VPS-Hy2',
+       'provider chain preserved when node type is absent')
+expect(s['proxy_node'] == 'VPS-Hy2' and s['proxy_type'] == '',
+       'provider final node kept with empty optional type')
+
+s = run('fail')
+expect(s['proxy_source'] == 'unknown' and s['proxy_source_label'] == '未知',
+       'API failure yields unknown/未知')
+expect(s['proxy_chain'] == '' and s['proxy_node'] == '' and s['proxy_type'] == '',
+       'API failure leaves proxy details empty')
+expect(s['egress_ip'] == '1.2.3.4' and s['leak_state'] == 'OK',
+       'status still written after API failure')
+
+s = run('unauth')
+expect(s['proxy_source'] == 'unknown', 'API auth failure yields unknown')
+
+s = run('vps', proxy_mode='direct')
+expect(s['proxy_source'] == 'direct' and s['proxy_source_label'] == '直连',
+       'DIRECT mode reports direct/直连')
+expect(s['leak_state'] == 'DIRECT', 'DIRECT mode state preserved')
+
+s = run('directnode')
+expect(s['proxy_source'] == 'direct' and s['proxy_source_label'] == '直连',
+       'API direct selection reports direct/直连')
+
+s = run('fail', status_only=True)
+expect(s['proxy_source'] == 'unknown' and s['proxy_source_label'] == '未知',
+       'status default JSON includes proxy fields')
+for k in ('proxy_chain', 'proxy_node', 'proxy_type'):
+    expect(k in s and s[k] == '', 'status default JSON includes ' + k)
+
+print('ALL LEAKGUARD PROXY SOURCE TESTS PASSED')
+PY

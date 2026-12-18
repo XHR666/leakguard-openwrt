@@ -132,7 +132,24 @@ tail -n 50 /tmp/leakguard/leakguard.log
 nft list tables | grep leakguard || echo "no nft table (expected in dry-run)"
 ```
 
-The status JSON contains the observed IP/DNS fields and `dry_run`.
+The status JSON contains the observed IP/DNS fields, `dry_run`, and the active
+proxy path read from the OpenClash/Mihomo external controller
+(`127.0.0.1:<openclash.config.cn_port>`, default 9090):
+
+- `proxy_source`: `self_vps`, `airport`, `direct`, or `unknown`;
+- `proxy_source_label`: Chinese label (`自建 VPS`, `机场`, `直连`, `未知`);
+- `proxy_chain`: selected selector chain, e.g. `Main-Select → VPS-Select → VPS-Hy2`;
+- `proxy_node`: final node name;
+- `proxy_type`: final node type (e.g. `hysteria2`, `vmess`), empty if unavailable.
+
+`self_vps` is reported when the chain passes a VPS selector, the node name
+contains `VPS`, or the final node is listed in `/etc/openclash/vps-nodes.yaml`;
+other resolved non-direct proxy nodes are reported as `airport`. The controller
+secret is read from `openclash.config.dashboard_password` (fallback
+`/etc/leakguard.token`) and the lookup uses a 3-second timeout. If the
+controller is unreachable or rejects the request, these fields stay `unknown`
+while the rest of the status is still written. The LuCI page displays the
+source, chain, node, and type.
 
 ### Live fail-closed mode
 
@@ -352,6 +369,22 @@ cat /tmp/leakguard/status.json
 tail -n 50 /tmp/leakguard/leakguard.log
 nft list tables | grep leakguard || echo "没有 nft 表（dry-run 预期）"
 ```
+
+状态 JSON 包含出口 IP/DNS、`dry_run`，以及从 OpenClash/Mihomo 外部控制 API
+（`127.0.0.1:<openclash.config.cn_port>`，默认 9090）读取的当前代理链路：
+
+- `proxy_source`：`self_vps`、`airport`、`direct` 或 `unknown`；
+- `proxy_source_label`：来源中文标签（`自建 VPS`、`机场`、`直连`、`未知`）；
+- `proxy_chain`：所选链路，例如 `Main-Select → VPS-Select → VPS-Hy2`；
+- `proxy_node`：最终节点名；
+- `proxy_type`：节点类型（如 `hysteria2`、`vmess`），取不到时为空。
+
+链路经过 VPS 选择组、节点名含 `VPS`，或最终节点列在
+`/etc/openclash/vps-nodes.yaml` 中时标记为 `self_vps`；其他已解析的非直连
+代理节点标记为 `airport`。控制器密钥读取
+`openclash.config.dashboard_password`（回退 `/etc/leakguard.token`），查询
+超时为 3 秒；控制器不可用或拒绝请求时这些字段保持 `unknown`，其余状态仍
+正常写入。LuCI 页面会显示来源、链路、节点和类型。
 
 ### 正式 fail-closed
 

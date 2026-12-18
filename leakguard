@@ -27,12 +27,157 @@ GRACE_SECONDS=${GRACE_SECONDS:-30}
 ALLOW_SECONDS=${ALLOW_SECONDS:-600}
 DRY_RUN=${DRY_RUN:-1}
 REQUIRE_PROXY=${REQUIRE_PROXY:-1}
+DIRECT_FLAG=${LEAKGUARD_DIRECT_FLAG:-/tmp/oc-direct.active}
+VPS_NODES_FILE=${LEAKGUARD_VPS_NODES_FILE:-/etc/openclash/vps-nodes.yaml}
 
 mkdir -p "$STATE_DIR"
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG_FILE"; }
 now() { date +%s; }
 jget() { jsonfilter -i "$1" -e "$2" 2>/dev/null | head -1; }
+
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
+}
+
+proxy_key() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+PROXY_SOURCE=unknown
+PROXY_SOURCE_LABEL=未知
+PROXY_CHAIN=""
+PROXY_NODE=""
+PROXY_TYPE=""
+
+set_proxy_info() {
+  PROXY_SOURCE=$1
+  PROXY_CHAIN=$2
+  PROXY_NODE=$3
+  PROXY_TYPE=$4
+  case "$PROXY_SOURCE" in
+    self_vps) PROXY_SOURCE_LABEL="自建 VPS" ;;
+    airport) PROXY_SOURCE_LABEL="机场" ;;
+    direct) PROXY_SOURCE_LABEL="直连" ;;
+    *) PROXY_SOURCE=unknown; PROXY_SOURCE_LABEL="未知" ;;
+  esac
+}
+reset_proxy_info() { set_proxy_info unknown "" "" ""; }
+
+clash_api_base() {
+  local base port
+  base=${LEAKGUARD_CLASH_API:-}
+  if [ -z "$base" ]; then
+    port=$(uci -q get openclash.config.cn_port 2>/dev/null | tr -d '\r\n')
+    case "$port" in ''|*[!0-9]*) port=9090 ;; esac
+    base="http://127.0.0.1:$port"
+  fi
+  printf '%s' "$base"
+}
+
+clash_api_token() {
+  local tok
+  tok=$(uci -q get openclash.config.dashboard_password 2>/dev/null | tr -d '\r\n')
+  [ -n "$tok" ] || tok=$(cat /etc/leakguard.token 2>/dev/null | tr -d '\r\n')
+  printf '%s' "$tok"
+}
+
+vps_nodes_has() {
+  [ -f "$VPS_NODES_FILE" ] || return 1
+  awk '
+    /^[[:space:]]*-?[[:space:]]*name[[:space:]]*:/ {
+      line=$0
+      sub(/^[^:]*:[[:space:]]*/, "", line)
+      sub(/[[:space:]]+#.*$/, "", line)
+      gsub(/^[[:space:]]+/, "", line)
+      gsub(/[[:space:]]+$/, "", line)
+      gsub(/^"+|"+$/, "", line)
+      print line
+    }
+  ' "$VPS_NODES_FILE" 2>/dev/null | grep -Fqx -- "$1"
+}
+
+# Resolve the active selector chain through the local OpenClash/Mihomo API.
+# Uses only bounded curl timeouts; on any failure the proxy fields stay
+# unknown while the regular status is still written.
+collect_proxy_info() {
+  local base token raw proxies start cand key now chain visited cur type node node_type i node_lower
+  reset_proxy_info
+  base=$(clash_api_base)
+  token=$(clash_api_token)
+  if [ -n "$token" ]; then
+    raw=$(curl -s -m 3 --noproxy 127.0.0.1 -H "Authorization: Bearer $token" "$base/proxies" 2>/dev/null)
+  else
+    raw=$(curl -s -m 3 --noproxy 127.0.0.1 "$base/proxies" 2>/dev/null)
+  fi
+  [ -n "$raw" ] || return 0
+  proxies=$(printf '%s' "$raw" | jsonfilter -e '@["proxies"]' 2>/dev/null)
+  case "$proxies" in
+    \{*) ;;
+    *) return 0 ;;
+  esac
+  start=""
+  for cand in Main-Select GLOBAL VPS-Select Airport-Select airport-Select AI-VPS-Select; do
+    key=$(proxy_key "$cand")
+    now=$(printf '%s' "$proxies" | jsonfilter -e "@[\"$key\"][\"now\"]" 2>/dev/null | head -1)
+    if [ -n "$now" ] && [ "$now" != "null" ]; then start=$cand; break; fi
+  done
+  [ -n "$start" ] || return 0
+  cur=$start
+  chain=""
+  visited="|"
+  node=""
+  node_type=""
+  i=0
+  while [ "$i" -lt 16 ]; do
+    i=$((i + 1))
+    case "$visited" in
+      *"|$cur|"*) return 0 ;;
+    esac
+    visited="$visited$cur|"
+    key=$(proxy_key "$cur")
+    type=$(printf '%s' "$proxies" | jsonfilter -e "@[\"$key\"][\"type\"]" 2>/dev/null | head -1)
+    if [ -n "$chain" ]; then chain="$chain → $cur"; else chain=$cur; fi
+    now=$(printf '%s' "$proxies" | jsonfilter -e "@[\"$key\"][\"now\"]" 2>/dev/null | head -1)
+    if [ -n "$now" ] && [ "$now" != "null" ]; then
+      cur=$now
+      continue
+    fi
+    if [ -z "$type" ] || [ "$type" = "null" ]; then
+      # Provider-backed nodes (e.g. vps-provider) are not always listed
+      # as top-level entries in /proxies; keep the chain/node and leave
+      # the optional type empty instead of discarding the source.
+      node_type=""
+    else
+      node_type=$type
+    fi
+    node=$cur
+    break
+  done
+  [ -n "$node" ] || return 0
+  node_type=$(printf '%s' "$node_type" | tr 'A-Z' 'a-z')
+  node_lower=$(printf '%s' "$node" | tr 'A-Z' 'a-z')
+  if [ "$node_type" = "direct" ] || [ "$node_lower" = "direct" ]; then
+    set_proxy_info direct "$chain" "$node" "$node_type"
+    return 0
+  fi
+  if printf '%s' "$chain" | grep -qi 'vps' || vps_nodes_has "$node"; then
+    set_proxy_info self_vps "$chain" "$node" "$node_type"
+    return 0
+  fi
+  if printf '%s' "$chain" | grep -qi 'airport' || printf '%s' "$chain" | grep -q '机场'; then
+    set_proxy_info airport "$chain" "$node" "$node_type"
+    return 0
+  fi
+  case "$node_type" in
+    reject|rejectdrop|pass|compatible)
+      set_proxy_info unknown "$chain" "$node" "$node_type"
+      return 0
+      ;;
+  esac
+  # Any other resolved proxy is not the user's VPS; treat it as airport.
+  set_proxy_info airport "$chain" "$node" "$node_type"
+}
 
 read_int_file() {
   [ -f "$1" ] && cat "$1" 2>/dev/null || echo 0
@@ -100,29 +245,40 @@ speed_json() {
 
 write_status() {
   local state blocked recoverable ip loc dns_ip dns_geo mismatch count rx tx speeds
+  local ps pl pc pn pt
   state=$1; blocked=$2; recoverable=$3; ip=$4; loc=$5; dns_ip=$6; dns_geo=$7; mismatch=$8
   count=$(read_int_file "$COUNT_FILE")
   speeds=$(speed_json)
   rx=${speeds% *}; tx=${speeds#* }
+  ps=$(json_escape "$PROXY_SOURCE")
+  pl=$(json_escape "$PROXY_SOURCE_LABEL")
+  pc=$(json_escape "$PROXY_CHAIN")
+  pn=$(json_escape "$PROXY_NODE")
+  pt=$(json_escape "$PROXY_TYPE")
+  ip=$(json_escape "$ip"); loc=$(json_escape "$loc")
+  dns_ip=$(json_escape "$dns_ip"); dns_geo=$(json_escape "$dns_geo")
   cat > "$STATUS_FILE" <<EOF
-{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"proxy_mode":"${PROXY_MODE:-unknown}","direct":$([ "${PROXY_MODE:-}" = "direct" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
+{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"proxy_mode":"${PROXY_MODE:-unknown}","direct":$([ "${PROXY_MODE:-}" = "direct" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"proxy_source":"$ps","proxy_source_label":"$pl","proxy_chain":"$pc","proxy_node":"$pn","proxy_type":"$pt","ts":$(now)}
 EOF
 }
 
 do_check() {
   local ip loc resolver dns_ip dns_geo dns_geo_cc dns_cc mismatch count allowed_until blocked state recoverable leak_since
   ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_geo_cc=""; dns_cc=""; mismatch=0
+  reset_proxy_info
   PROXY_MODE=$(uci -q get openclash.config.proxy_mode 2>/dev/null || echo unknown)
 
-  if [ -f /tmp/oc-direct.active ] || [ "$PROXY_MODE" = "direct" ]; then
+  if [ -f "$DIRECT_FLAG" ] || [ "$PROXY_MODE" = "direct" ]; then
     remove_block
     apply_device_rules
     write_int_file 0 "$BLOCKED_FILE"
     write_int_file 0 "$COUNT_FILE"
     write_int_file 0 "$MATCH_FILE"
+    set_proxy_info direct "" "" ""
     write_status "DIRECT" false false "" "" "" "" false
     return
   fi
+  collect_proxy_info
 
   trace=$(curl -s -m 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
   ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p' | head -1)
@@ -227,7 +383,11 @@ case "$1" in
     do_check
     ;;
   status)
-    if [ -f "$STATUS_FILE" ]; then cat "$STATUS_FILE"; else echo '{"ok":true,"leak_state":"UNKNOWN","blocked":false,"recoverable":false,"egress_ip":"","egress_loc":"","dns_ip":"","dns_geo":"","mismatch":false,"mismatch_count":0,"rx_bps":0,"tx_bps":0}'; fi
+    if [ -f "$STATUS_FILE" ]; then
+      cat "$STATUS_FILE"
+    else
+      echo '{"ok":true,"leak_state":"UNKNOWN","blocked":false,"recoverable":false,"egress_ip":"","egress_loc":"","dns_ip":"","dns_geo":"","mismatch":false,"mismatch_count":0,"rx_bps":0,"tx_bps":0,"proxy_source":"unknown","proxy_source_label":"未知","proxy_chain":"","proxy_node":"","proxy_type":""}'
+    fi
     ;;
   allow)
     write_int_file $(( $(now) + ALLOW_SECONDS )) "$ALLOWED_UNTIL_FILE"
@@ -255,8 +415,8 @@ case "$1" in
     ;;
   direct)
     case "$2" in
-      1) touch /tmp/oc-direct.active; rm -f "$BLOCKED_FILE" "$COUNT_FILE" "$MATCH_FILE"; remove_block; apply_device_rules; log "direct mode on";;
-      0) rm -f /tmp/oc-direct.active; log "direct mode off";;
+      1) touch "$DIRECT_FLAG"; rm -f "$BLOCKED_FILE" "$COUNT_FILE" "$MATCH_FILE"; remove_block; apply_device_rules; log "direct mode on";;
+      0) rm -f "$DIRECT_FLAG"; log "direct mode off";;
       *) echo "usage: $0 direct {0|1}" >&2; exit 1;;
     esac
     ;;
