@@ -1,20 +1,43 @@
 #!/bin/sh
 # Standalone LeakGuard control endpoint. No AdGuard, Android or app code.
+umask 077
 TOKEN_FILE=${LEAKGUARD_TOKEN_FILE:-/etc/leakguard.token}
 STATUS_FILE=${LEAKGUARD_STATUS_FILE:-/tmp/leakguard/status.json}
 BIN=${LEAKGUARD_BIN:-/usr/sbin/leakguard}
-TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null || true)
-[ -n "$TOKEN" ] || { printf '{"ok":false,"error":"no token"}\n'; exit 0; }
+TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null | tr -d '\r\n' || true)
+[ -n "$TOKEN" ] || { printf 'Content-Type: application/json\r\n\r\n{"ok":false,"error":"no token"}\n'; exit 0; }
 
 echo 'Content-Type: application/json'
 echo 'Cache-Control: no-store'
-echo 'Access-Control-Allow-Origin: *'
 echo
 urldecode() {
-  printf '%s' "$1" | sed 's/+/ /g; s/%2C/,/g; s/%2c/,/g; s/%3A/:/g; s/%3a/:/g; s/%2F/\//g; s/%2f/\//g; s/%2E/./g; s/%2e/./g; s/%2D/-/g; s/%2d/-/g; s/%5F/_/g; s/%5f/_/g; s/%20/ /g'
+  printf '%s' "$1" | awk '
+    BEGIN { for (i = 0; i < 16; i++) h[substr("0123456789abcdef", i+1, 1)] = i }
+    {
+      s = $0; gsub(/\+/, " ", s); out = ""
+      while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+        out = out substr(s, 1, RSTART - 1)
+        hex = tolower(substr(s, RSTART + 1, 2))
+        val = h[substr(hex, 1, 1)] * 16 + h[substr(hex, 2, 1)]
+        if (val > 0) out = out sprintf("%c", val)
+        s = substr(s, RSTART + 3)
+      }
+      print out s
+    }
+  '
 }
-q() { urldecode "$(printf '%s\n' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)"; }
-[ "$(q t)" = "$TOKEN" ] || { printf '{"ok":false,"error":"bad token"}\n'; exit 0; }
+q() { urldecode "$(printf '%s\n' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)"; }
+
+# Prefer Authorization: Bearer <token> or X-OC-Token header; accept ?t=<token> fallback
+req_token=""
+if [ -n "${HTTP_AUTHORIZATION:-}" ]; then
+  case "$HTTP_AUTHORIZATION" in
+    Bearer\ *|bearer\ *) req_token=$(printf '%s' "$HTTP_AUTHORIZATION" | sed 's/^[Bb]earer[[:space:]]*//' | tr -d '\r\n') ;;
+  esac
+fi
+[ -n "$req_token" ] || req_token=$(printf '%s' "${HTTP_X_OC_TOKEN:-}" | tr -d '\r\n')
+[ -n "$req_token" ] || req_token=$(q t)
+[ "$req_token" = "$TOKEN" ] || { printf '{"ok":false,"error":"bad token","code":"AUTH_FAILED"}\n'; exit 0; }
 action=$(q action)
 case "$action" in
   status)

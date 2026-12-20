@@ -18,12 +18,14 @@ WAN forwarding when a mismatch persists. It also supports per-device allow and
 block lists.
 
 - `DRY_RUN=1` by default: report only; no nftables changes.
-- `DRY_RUN=0`: mismatches beyond `GRACE_SECONDS` can create an
+- `AUTO_BLOCK=0` (optional read-only mode): alerts (`LEAK` / `AWG_DOWN`) without automatic nftables drops while still allowing explicit manual block/allow.
+- `DRY_RUN=0` + `AUTO_BLOCK=1`: mismatches beyond `GRACE_SECONDS` can create an
   `inet leakguard` forward drop.
+- Kernel AmneziaWG (`AWG_IF=awgtest`) awareness: detects active Kernel AWG when OpenClash is stopped, reports `proxy_source="kernel_awg"` and `awg_handshake_age`, and alerts `AWG_DOWN` if handshake is missing or stale (`> 300s`) without auto-blocking.
 - Device lists:
   - `/etc/leakguard/allow_ips` — never auto-blocked;
   - `/etc/leakguard/block_ips` — always dropped from WAN; takes precedence.
-- Control API: `status`, `check`, `allow`, `block`, `direct`, `lg_get`,
+- Control API (supports `Authorization: Bearer <token>`, `X-OC-Token`, or legacy `?t=<token>`): `status`, `check`, `allow`, `block`, `direct`, `lg_get`,
   `lg_set`.
 
 ### Important scope and app compatibility
@@ -64,11 +66,11 @@ opkg install curl bind-dig
 From the release tarball:
 
 ```sh
-scp leakguard-openwrt-1.1.2.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.2.0.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.1.2.tar.gz &&
-  cd leakguard-openwrt-1.1.2 &&
+  tar xzf leakguard-openwrt-1.2.0.tar.gz &&
+  cd leakguard-openwrt-1.2.0 &&
   sh install.sh
 '
 ```
@@ -210,7 +212,15 @@ Example:
 
 ```sh
 TOKEN=$(cat /etc/leakguard.token)   # run on the router
-curl "http://127.0.0.1/cgi-bin/leakguard?t=$TOKEN&action=status"
+curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1/cgi-bin/leakguard?action=status"
+```
+
+### Offline tests & mutation self-verification
+
+```sh
+sh test_leakguard.sh
+sh test_mutations.sh
+sh vps/test-build-multi-source.sh
 ```
 
 ### Upgrade
@@ -265,12 +275,14 @@ LeakGuard 是 OpenClash 的独立出口/DNS 一致性守护工具。本仓库明
 AdGuard Home、Android App、订阅管理和机场凭据**。
 
 - 默认 `DRY_RUN=1`：只检测并写日志，不改 nftables。
-- `DRY_RUN=0`：持续不一致超过 `GRACE_SECONDS` 后可创建
+- 支持 `AUTO_BLOCK=0`（只读告警模式）：上报 `LEAK` / `AWG_DOWN` 但不自动断网，仍允许手动阻断/放行。
+- 支持内核 AmneziaWG（`AWG_IF=awgtest`）检测：OpenClash 停用时自动识别内核 AWG 握手与出口，握手缺失或陈旧超过 300 秒上报 `AWG_DOWN` 且不自动阻断。
+- `DRY_RUN=0` 且 `AUTO_BLOCK=1`：持续不一致超过 `GRACE_SECONDS` 后可创建
   `inet leakguard` 的 forward drop。
 - 设备名单：
   - `/etc/leakguard/allow_ips`：永不被自动断网；
   - `/etc/leakguard/block_ips`：始终禁止 WAN，优先级更高。
-- 控制 API：`status`、`check`、`allow`、`block`、`direct`、`lg_get`、`lg_set`。
+- 控制 API（优先 `Authorization: Bearer <token>` 或 `X-OC-Token` 请求头，兼容 `?t=<token>`）：`status`、`check`、`allow`、`block`、`direct`、`lg_get`、`lg_set`。
 
 ### 重要范围 / App 兼容性
 
@@ -306,11 +318,11 @@ opkg install curl bind-dig
 从 Release tar 包：
 
 ```sh
-scp leakguard-openwrt-1.1.2.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.2.0.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.1.2.tar.gz &&
-  cd leakguard-openwrt-1.1.2 &&
+  tar xzf leakguard-openwrt-1.2.0.tar.gz &&
+  cd leakguard-openwrt-1.2.0 &&
   sh install.sh
 '
 ```

@@ -1,6 +1,7 @@
 #!/bin/sh
-# LeakGuard: periodic egress IP / DNS consistency check with LAN-wide fail-closed.
-# Dry-run and live modes. This file is deployed by the user's explicit approval.
+# LeakGuard: periodic egress IP / DNS consistency check with LAN-wide fail-closed
+# and read-only Kernel AmneziaWG monitoring.
+umask 077
 
 CONF=${LEAKGUARD_CONF:-/etc/leakguard.conf}
 [ -f "$CONF" ] && . "$CONF"
@@ -21,11 +22,14 @@ mkdir -p "$LIST_DIR"
 
 WAN_IF=${WAN_IF:-eth1}
 LAN_IF=${LAN_IF:-br-lan}
+AWG_IF=${AWG_IF:-awgtest}
+AWG_DNS=${AWG_DNS:-10.0.0.1}
 DNS_PORT=${DNS_PORT:-5353}
 CHECK_INTERVAL=${CHECK_INTERVAL:-10}
 GRACE_SECONDS=${GRACE_SECONDS:-30}
 ALLOW_SECONDS=${ALLOW_SECONDS:-600}
 DRY_RUN=${DRY_RUN:-1}
+AUTO_BLOCK=${AUTO_BLOCK:-1}
 REQUIRE_PROXY=${REQUIRE_PROXY:-1}
 DIRECT_FLAG=${LEAKGUARD_DIRECT_FLAG:-/tmp/oc-direct.active}
 VPS_NODES_FILE=${LEAKGUARD_VPS_NODES_FILE:-/etc/openclash/vps-nodes.yaml}
@@ -37,7 +41,17 @@ now() { date +%s; }
 jget() { jsonfilter -i "$1" -e "$2" 2>/dev/null | head -1; }
 
 json_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
+  printf '%s' "$1" | awk '
+    BEGIN { ORS="" }
+    {
+      if (NR > 1) printf "\\n"
+      gsub(/\\/, "\\\\")
+      gsub(/"/, "\\\"")
+      gsub(/\t/, "\\t")
+      gsub(/[\001-\037]/, "")
+      print
+    }
+  '
 }
 
 proxy_key() {
@@ -57,12 +71,36 @@ set_proxy_info() {
   PROXY_TYPE=$4
   case "$PROXY_SOURCE" in
     self_vps) PROXY_SOURCE_LABEL="自建 VPS" ;;
+    kernel_awg) PROXY_SOURCE_LABEL="内核 AWG" ;;
     airport) PROXY_SOURCE_LABEL="机场" ;;
     direct) PROXY_SOURCE_LABEL="直连" ;;
     *) PROXY_SOURCE=unknown; PROXY_SOURCE_LABEL="未知" ;;
   esac
 }
 reset_proxy_info() { set_proxy_info unknown "" "" ""; }
+
+awg_is_active() {
+  if [ -n "${LEAKGUARD_MOCK_AWG:-}" ]; then
+    [ "$LEAKGUARD_MOCK_AWG" = "1" ] && return 0 || return 1
+  fi
+  command -v awg >/dev/null 2>&1 || return 1
+  ip link show "$AWG_IF" >/dev/null 2>&1 || return 1
+  # Prefer OpenClash when clash process is actively running
+  if pgrep -f '/etc/openclash/clash' >/dev/null 2>&1 || pgrep -f 'clash_meta' >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+awg_handshake_age() {
+  local ts cur
+  ts=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NR==1 {print $2}')
+  case "$ts" in
+    ''|*[!0-9]*|0) echo -1; return ;;
+  esac
+  cur=$(now)
+  echo $((cur - ts))
+}
 
 clash_api_base() {
   local base port
@@ -245,8 +283,9 @@ speed_json() {
 
 write_status() {
   local state blocked recoverable ip loc dns_ip dns_geo mismatch count rx tx speeds
-  local ps pl pc pn pt
+  local ps pl pc pn pt hs_age tmp_st
   state=$1; blocked=$2; recoverable=$3; ip=$4; loc=$5; dns_ip=$6; dns_geo=$7; mismatch=$8
+  hs_age=${AWG_HS_AGE:--1}
   count=$(read_int_file "$COUNT_FILE")
   speeds=$(speed_json)
   rx=${speeds% *}; tx=${speeds#* }
@@ -257,14 +296,17 @@ write_status() {
   pt=$(json_escape "$PROXY_TYPE")
   ip=$(json_escape "$ip"); loc=$(json_escape "$loc")
   dns_ip=$(json_escape "$dns_ip"); dns_geo=$(json_escape "$dns_geo")
-  cat > "$STATUS_FILE" <<EOF
-{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"proxy_mode":"${PROXY_MODE:-unknown}","direct":$([ "${PROXY_MODE:-}" = "direct" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"proxy_source":"$ps","proxy_source_label":"$pl","proxy_chain":"$pc","proxy_node":"$pn","proxy_type":"$pt","ts":$(now)}
+  tmp_st=$(mktemp "$STATE_DIR/status.XXXXXX" 2>/dev/null) || tmp_st="$STATUS_FILE.tmp"
+  cat > "$tmp_st" <<EOF
+{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"auto_block":$([ "$AUTO_BLOCK" = "1" ] && echo true || echo false),"proxy_mode":"${PROXY_MODE:-unknown}","direct":$([ "${PROXY_MODE:-}" = "direct" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","awg_handshake_age":$hs_age,"mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"proxy_source":"$ps","proxy_source_label":"$pl","proxy_chain":"$pc","proxy_node":"$pn","proxy_type":"$pt","ts":$(now)}
 EOF
+  mv "$tmp_st" "$STATUS_FILE"
 }
 
 do_check() {
-  local ip loc resolver dns_ip dns_geo dns_geo_cc dns_cc mismatch count allowed_until blocked state recoverable leak_since
+  local ip loc resolver dns_ip dns_geo dns_geo_cc dns_cc mismatch count allowed_until blocked state recoverable leak_since awg_active
   ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_geo_cc=""; dns_cc=""; mismatch=0
+  AWG_HS_AGE=-1; awg_active=0
   reset_proxy_info
   PROXY_MODE=$(uci -q get openclash.config.proxy_mode 2>/dev/null || echo unknown)
 
@@ -278,17 +320,41 @@ do_check() {
     write_status "DIRECT" false false "" "" "" "" false
     return
   fi
-  collect_proxy_info
 
-  trace=$(curl -s -m 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+  if awg_is_active; then
+    awg_active=1
+    PROXY_MODE="awg"
+    AWG_HS_AGE=$(awg_handshake_age)
+    local awg_ep
+    awg_ep=$(awg show "$AWG_IF" endpoints 2>/dev/null | awk 'NR==1 {print $2}')
+    set_proxy_info kernel_awg "Kernel AWG ($AWG_IF)" "${awg_ep:-$AWG_IF}" "amneziawg"
+  else
+    collect_proxy_info
+  fi
+
+  local curl_if_flag=""
+  [ "$awg_active" = "1" ] && [ -z "${LEAKGUARD_MOCK_AWG:-}" ] && curl_if_flag="--interface $AWG_IF"
+
+  trace=$(curl -s -m 8 $curl_if_flag https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
   ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p' | head -1)
   loc=$(printf '%s\n' "$trace" | sed -n 's/^loc=//p' | head -1)
   if [ -z "$ip" ]; then
-    ip=$(curl -s -m 8 https://api.ipify.org 2>/dev/null | tr -d '\r\n')
+    ip=$(curl -s -m 8 $curl_if_flag https://api.ipify.org 2>/dev/null | tr -d '\r\n')
   fi
 
-  resolver=$(dig +short -p "$DNS_PORT" @127.0.0.1 TXT o-o.myaddr.l.google.com 2>/dev/null \
-    | tr -d '"' | grep -v '^edns' | head -1)
+  if [ "$awg_active" = "1" ]; then
+    local eff_dns="$AWG_DNS"
+    [ -f /etc/awg/active.meta ] && {
+      local meta_dns
+      meta_dns=$(sed -n 's/^DNS=//p' /etc/awg/active.meta 2>/dev/null | head -1 | tr -d '\r ')
+      [ -n "$meta_dns" ] && eff_dns="$meta_dns"
+    }
+    resolver=$(dig +short +time=3 +tries=1 "@$eff_dns" TXT o-o.myaddr.l.google.com 2>/dev/null \
+      | tr -d '"' | grep -v '^edns' | head -1)
+  else
+    resolver=$(dig +short -p "$DNS_PORT" @127.0.0.1 TXT o-o.myaddr.l.google.com 2>/dev/null \
+      | tr -d '"' | grep -v '^edns' | head -1)
+  fi
   dns_ip="$resolver"
   if [ -n "$resolver" ]; then
     dns_cc=$(curl -s -m 8 "http://ip-api.com/json/$resolver?fields=countryCode" 2>/dev/null \
@@ -317,6 +383,9 @@ do_check() {
   if [ -n "$loc" ] && [ -n "$dns_geo_cc" ]; then
     [ "$loc" != "$dns_geo_cc" ] && mismatch=1
   elif [ -n "$loc" ] && [ -n "$dns_cc" ] && [ "$loc" != "$dns_cc" ]; then
+    mismatch=1
+  fi
+  if [ "$awg_active" = "1" ] && [ "$AWG_HS_AGE" -lt 0 -o "$AWG_HS_AGE" -gt 300 ]; then
     mismatch=1
   fi
   # If a proxy is enabled but the observed egress is China, the proxy is not
@@ -360,7 +429,10 @@ do_check() {
     leak_since=$(read_int_file "$LEAK_SINCE_FILE")
     if [ "$count" -ge 2 ] && [ "$leak_since" -gt 0 ] \
         && [ $(( $(now) - leak_since )) -ge "$GRACE_SECONDS" ]; then
-      if [ "$DRY_RUN" = "1" ]; then
+      if [ "$awg_active" = "1" ]; then
+        blocked=0
+        state=$([ "$AWG_HS_AGE" -lt 0 -o "$AWG_HS_AGE" -gt 300 ] && echo "AWG_DOWN" || echo "LEAK")
+      elif [ "$DRY_RUN" = "1" ] || [ "$AUTO_BLOCK" = "0" ]; then
         state="LEAK"
         blocked=0
       else
@@ -423,12 +495,11 @@ case "$1" in
   start)
     mkdir -p "$STATE_DIR"
     if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then echo "already running"; exit 0; fi
-    (
-      while true; do
-        do_check
-        sleep "$CHECK_INTERVAL"
-      done
-    ) >/dev/null 2>&1 &
+    if command -v setsid >/dev/null 2>&1; then
+      setsid /bin/sh -c 'while true; do "$0" check; sleep "${1:-10}"; done' "$0" "$CHECK_INTERVAL" >/dev/null 2>&1 </dev/null &
+    else
+      nohup /bin/sh -c 'while true; do "$0" check; sleep "${1:-10}"; done' "$0" "$CHECK_INTERVAL" >/dev/null 2>&1 </dev/null &
+    fi
     echo $! > "$PID_FILE"
     log "daemon started pid=$(cat "$PID_FILE")"
     echo "started $(cat "$PID_FILE")"

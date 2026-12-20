@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install LeakGuard without AdGuard, Android, or any app payload.
 set -eu
+umask 077
 BASE=$(cd "$(dirname "$0")" && pwd)
 [ "$(id -u)" = "0" ] || { echo "run as root"; exit 1; }
 for c in uci nft curl jsonfilter dig; do
@@ -19,14 +20,21 @@ if [ ! -f /etc/leakguard.token ]; then
   chmod 600 /etc/leakguard.token
 fi
 if [ ! -f /etc/leakguard.conf ]; then
-  cat > /etc/leakguard.conf <<'CONF'
-WAN_IF=eth1
-LAN_IF=br-lan
+  DET_WAN=$(uci -q get network.wan.device 2>/dev/null || ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
+  [ -n "$DET_WAN" ] || DET_WAN="eth1"
+  DET_LAN=$(uci -q get network.lan.device 2>/dev/null || echo "br-lan")
+  [ -n "$DET_LAN" ] || DET_LAN="br-lan"
+  cat > /etc/leakguard.conf <<CONF
+WAN_IF=$DET_WAN
+LAN_IF=$DET_LAN
+AWG_IF=awgtest
+AWG_DNS=10.0.0.1
 DNS_PORT=5353
 CHECK_INTERVAL=10
 GRACE_SECONDS=30
 ALLOW_SECONDS=600
 DRY_RUN=1
+AUTO_BLOCK=1
 REQUIRE_PROXY=1
 CONF
   chmod 600 /etc/leakguard.conf

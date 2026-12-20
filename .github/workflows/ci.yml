@@ -1,0 +1,29 @@
+name: CI Gates
+
+on:
+  push:
+    branches: [ master, main, "feat/**" ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  leakguard-gates:
+    name: Hygiene, State Machine, Multi-Source & R1/R2 Mutations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PyYAML for multi-source generator tests
+        run: python3 -m pip install --quiet pyyaml
+
+      - name: Run R14 hygiene & shell syntax gate
+        run: python3 scripts/check_hygiene.py
+
+      - name: Run LeakGuard offline state-machine, AWG & CGI tests
+        run: sh test_leakguard.sh
+
+      - name: Run LeakGuard R1/R2 mutation self-verification
+        run: sh test_mutations.sh
+
+      - name: Run VPS multi-source config builder tests
+        run: sh vps/test-build-multi-source.sh

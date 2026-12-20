@@ -27,11 +27,11 @@ return view.extend({
 		}
 		function yesno(v) { return v === true ? '是' : (v === false ? '否' : '—'); }
 		function stateText(s) {
-			var map = { OK: '正常', ALLOWED: '已允许', MISMATCH: '不一致', BLOCKED: '已阻断', UNKNOWN: '未知' };
+			var map = { OK: '正常', ALLOWED: '已允许', MISMATCH: '不一致', LEAK: '检测到异常（仅告警）', AWG_DOWN: 'AWG 隧道失联', BLOCKED: '已阻断', DIRECT: '直连', UNKNOWN: '未知' };
 			return map[s] || text(s);
 		}
 		function proxySourceText(s) {
-			var map = { self_vps: '自建 VPS', airport: '机场', direct: '直连', unknown: '未知' };
+			var map = { self_vps: '自建 VPS', kernel_awg: '内核 AWG', airport: '机场', direct: '直连', unknown: '未知' };
 			if (s.proxy_source === undefined || s.proxy_source === null || s.proxy_source === '') return '—';
 			var key = String(s.proxy_source);
 			var label = (s.proxy_source_label !== undefined && s.proxy_source_label !== null && s.proxy_source_label !== '')
@@ -51,8 +51,11 @@ return view.extend({
 		function line(s) { return String(s || '').slice(-16000); }
 
 		function api(action) {
-			return fetch('/cgi-bin/leakguard?t=' + encodeURIComponent(token) + '&action=' + action,
-				{ cache: 'no-store', credentials: 'same-origin' })
+			return fetch('/cgi-bin/leakguard?action=' + encodeURIComponent(action), {
+				cache: 'no-store',
+				credentials: 'same-origin',
+				headers: token ? { 'Authorization': 'Bearer ' + token } : {}
+			})
 				.then(function(r) { return r.json(); })
 				.then(function(j) {
 					if (!j.ok) throw new Error(j.error || 'LeakGuard 请求失败');
@@ -199,7 +202,10 @@ return view.extend({
 		buttons.push(
 			E('button', { 'class': 'cbi-button cbi-button-action', 'click': function() { run('check', '立即检测', null); } }, '立即检测'),
 			E('button', { 'class': 'cbi-button cbi-button-positive', 'click': function() { run('allow', '允许', false); } }, '允许'),
-			E('button', { 'class': 'cbi-button cbi-button-negative', 'click': function() { run('block', '阻断', true); } }, '阻断'),
+			E('button', { 'class': 'cbi-button cbi-button-negative', 'click': function() {
+				if (!window.confirm('确认立即执行全网阻断（丢弃局域网到外网的转发流量）？可随时点击「允许」解除。')) return;
+				run('block', '阻断', true);
+			} }, '阻断'),
 			E('button', { 'class': 'cbi-button cbi-button-neutral', 'click': function() {
 				if (busy) return;
 				setBusy(true);
