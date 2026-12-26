@@ -31,6 +31,15 @@ cat > "$BIN/curl" <<'EOF'
 #!/bin/sh
 case "$*" in
   *http://127.0.0.1:*/proxies*)
+    if [ -n "${CURL_AUTH_LOG:-}" ]; then
+      printf '%s\n' "$*" >> "$CURL_AUTH_LOG"
+    fi
+    if [ -n "${OC_REQUIRE_TOKEN:-}" ]; then
+      case "$*" in
+        *"Bearer $OC_REQUIRE_TOKEN"*) ;;
+        *) printf '{"message":"Unauthorized"}\n'; exit 0 ;;
+      esac
+    fi
     case "${OC_API_MODE:-fail}" in
       vps) cat "$OC_JSON_DIR/vps.json" ;;
       vpsfile) cat "$OC_JSON_DIR/vpsfile.json" ;;
@@ -45,7 +54,9 @@ case "$*" in
   *ip-api.com/json/*)
     if [ "${CURL_MODE:-mismatch}" = "match" ]; then echo '{"countryCode":"SG"}'; else echo '{"countryCode":"TW"}'; fi ;;
   *edns.ip-api.com/json*)
-    if [ "${CURL_MODE:-mismatch}" = "match" ]; then echo '{"dns":{"ip":"5.6.7.8","geo":"Singapore"}}'; else echo '{"dns":{"ip":"5.6.7.8","geo":"Taiwan"}}'; fi ;;
+    if [ "${OC_SKIP_EDNS:-0}" = "1" ]; then
+      echo '{}'
+    elif [ "${CURL_MODE:-mismatch}" = "match" ]; then echo '{"dns":{"ip":"5.6.7.8","geo":"Singapore"}}'; else echo '{"dns":{"ip":"5.6.7.8","geo":"Taiwan"}}'; fi ;;
   *api.ipify.org*) echo 1.2.3.4 ;;
   *) echo "" ;;
 esac
@@ -148,7 +159,17 @@ key=$3
 case "$key" in
   openclash.config.proxy_mode) printf '%s\n' "${OC_PROXY_MODE:-rule}" ;;
   openclash.config.cn_port) printf '%s\n' "${OC_CN_PORT:-9090}" ;;
-  openclash.config.dashboard_password) printf '%s\n' "${OC_DASHBOARD_PASSWORD:-offline-test-secret}" ;;
+  openclash.config.dashboard_password)
+    if [ "${OC_EMPTY_DASH_PW:-0}" = "1" ]; then
+      exit 1
+    fi
+    printf '%s\n' "${OC_DASHBOARD_PASSWORD:-offline-test-secret}" ;;
+  openclash.config.config_path)
+    if [ -n "${OC_CONFIG_PATH:-}" ]; then
+      printf '%s\n' "$OC_CONFIG_PATH"
+    else
+      exit 1
+    fi ;;
   *) exit 1 ;;
 esac
 EOF
@@ -413,5 +434,69 @@ expect('Access-Control-Allow-Origin: *' not in hdr_bad, 'CGI omits wildcard CORS
 
 hdr_ok, res_ok = call_cgi('action=status', {'HTTP_AUTHORIZATION': 'Bearer TEST_BEARER_SECRET_42'})
 expect(res_ok.get('ok') is True and res_ok.get('leak_state') == 'AWG_DOWN', 'CGI accepts Authorization: Bearer header')
+
+# 4. v1.2.1: BusyBox nslookup TXT fallback when dig is absent
+nodig_bin = os.path.join(tmp, 'nodig-bin')
+os.makedirs(nodig_bin, exist_ok=True)
+import shutil as _sh
+for cmd in ('sh', 'awk', 'sed', 'tr', 'head', 'cat', 'mkdir', 'rm', 'mv', 'date', 'grep', 'mktemp', 'wc', 'ls', 'env', 'python3'):
+    p = _sh.which(cmd)
+    if p and not os.path.exists(os.path.join(nodig_bin, cmd)):
+        os.symlink(p, os.path.join(nodig_bin, cmd))
+for mcmd in ('curl', 'jsonfilter', 'nft', 'uci', 'awg'):
+    os.symlink(os.path.join(tmp, 'bin', mcmd), os.path.join(nodig_bin, mcmd))
+nsl_path = os.path.join(nodig_bin, 'nslookup')
+open(nsl_path, 'w').write(
+    '#!/bin/sh\n'
+    'echo "Server: 127.0.0.1"\n'
+    'echo \'o-o.myaddr.l.google.com\ttext = "edns0-client-subnet 198.51.100.0/24"\'\n'
+    'echo \'o-o.myaddr.l.google.com\ttext = "5.6.7.8"\'\n'
+)
+os.chmod(nsl_path, 0o755)
+st_nsl = os.path.join(tmp, 'st-nsl')
+env_nsl = dict(os.environ, PATH=nodig_bin, LEAKGUARD_STATE_DIR=st_nsl, CURL_MODE='match', OC_SKIP_EDNS='1', LEAKGUARD_MOCK_AWG='0')
+subprocess.run(['/bin/sh', lg, 'check'], check=True, stdout=subprocess.DEVNULL, env=env_nsl)
+s_nsl = json.load(open(os.path.join(st_nsl, 'status.json')))
+expect(s_nsl['dns_ip'] == '5.6.7.8' and s_nsl['dns_geo'] == 'SG' and s_nsl['leak_state'] == 'OK', 'nslookup TXT fallback resolves DNS IP without dig')
+
+# 5. v1.2.1: clash_api_token reads OpenClash YAML secret when dashboard_password is empty
+cfg_yaml = os.path.join(tmp, 'oc-cfg.yaml')
+open(cfg_yaml, 'w').write('mode: rule\nsecret: "YAML_CLASH_SEC_88"\n')
+auth_log = os.path.join(tmp, 'curl-auth.log')
+st_yaml = os.path.join(tmp, 'st-yaml')
+env_yaml = dict(
+    os.environ,
+    LEAKGUARD_STATE_DIR=st_yaml,
+    CURL_MODE='match',
+    LEAKGUARD_MOCK_AWG='0',
+    OC_API_MODE='vps',
+    OC_EMPTY_DASH_PW='1',
+    OC_CONFIG_PATH=cfg_yaml,
+    OC_REQUIRE_TOKEN='YAML_CLASH_SEC_88',
+    CURL_AUTH_LOG=auth_log,
+)
+subprocess.run(['/bin/sh', lg, 'check'], check=True, stdout=subprocess.DEVNULL, env=env_yaml)
+s_yaml = json.load(open(os.path.join(st_yaml, 'status.json')))
+auth_txt = open(auth_log).read() if os.path.exists(auth_log) else ''
+expect(s_yaml['proxy_source'] == 'self_vps' and 'Bearer YAML_CLASH_SEC_88' in auth_txt, 'clash_api_token falls back to YAML secret')
+
+# 6. v1.2.1: awg_is_active uses pidof (detects AWG when clash not running, defers when clash_meta running)
+pid_bin = os.path.join(tmp, 'pid-bin')
+os.makedirs(pid_bin, exist_ok=True)
+open(os.path.join(pid_bin, 'ip'), 'w').write('#!/bin/sh\nexit 0\n')
+open(os.path.join(pid_bin, 'pidof'), 'w').write('#!/bin/sh\n[ "${MOCK_CLASH_RUNNING:-0}" = "1" ] && [ "$1" = "clash_meta" ] && { echo 1234; exit 0; }\nexit 1\n')
+os.chmod(os.path.join(pid_bin, 'ip'), 0o755)
+os.chmod(os.path.join(pid_bin, 'pidof'), 0o755)
+st_pid1 = os.path.join(tmp, 'st-pid1')
+env_pid1 = dict(os.environ, PATH=pid_bin + ':' + os.environ['PATH'], LEAKGUARD_STATE_DIR=st_pid1, CURL_MODE='match', MOCK_CLASH_RUNNING='0')
+env_pid1.pop('LEAKGUARD_MOCK_AWG', None)
+subprocess.run(['/bin/sh', lg, 'check'], check=True, stdout=subprocess.DEVNULL, env=env_pid1)
+s_pid1 = json.load(open(os.path.join(st_pid1, 'status.json')))
+st_pid2 = os.path.join(tmp, 'st-pid2')
+env_pid2 = dict(env_pid1, LEAKGUARD_STATE_DIR=st_pid2, MOCK_CLASH_RUNNING='1', OC_API_MODE='vps')
+subprocess.run(['/bin/sh', lg, 'check'], check=True, stdout=subprocess.DEVNULL, env=env_pid2)
+s_pid2 = json.load(open(os.path.join(st_pid2, 'status.json')))
+expect(s_pid1['proxy_source'] == 'kernel_awg' and s_pid2['proxy_source'] == 'self_vps', 'awg_is_active uses pidof to defer when clash_meta runs')
+
 print('ALL LEAKGUARD V1.2 HARDENING & AWG TESTS PASSED')
 PY

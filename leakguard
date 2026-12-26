@@ -86,7 +86,7 @@ awg_is_active() {
   command -v awg >/dev/null 2>&1 || return 1
   ip link show "$AWG_IF" >/dev/null 2>&1 || return 1
   # Prefer OpenClash when clash process is actively running
-  if pgrep -f '/etc/openclash/clash' >/dev/null 2>&1 || pgrep -f 'clash_meta' >/dev/null 2>&1; then
+  if pidof clash >/dev/null 2>&1 || pidof clash_meta >/dev/null 2>&1; then
     return 1
   fi
   return 0
@@ -114,9 +114,13 @@ clash_api_base() {
 }
 
 clash_api_token() {
-  local tok
+  local tok cfg
   tok=$(uci -q get openclash.config.dashboard_password 2>/dev/null | tr -d '\r\n')
-  [ -n "$tok" ] || tok=$(cat /etc/leakguard.token 2>/dev/null | tr -d '\r\n')
+  if [ -z "$tok" ]; then
+    cfg=$(uci -q get openclash.config.config_path 2>/dev/null || true)
+    [ -n "$cfg" ] && [ -f "$cfg" ] || cfg=$(ls /etc/openclash/config/*.yaml 2>/dev/null | head -1 || true)
+    [ -n "$cfg" ] && [ -f "$cfg" ] && tok=$(sed -n 's/^secret:[[:space:]]*//p' "$cfg" 2>/dev/null | head -1 | tr -d "\"'\r ")
+  fi
   printf '%s' "$tok"
 }
 
@@ -349,11 +353,21 @@ do_check() {
       meta_dns=$(sed -n 's/^DNS=//p' /etc/awg/active.meta 2>/dev/null | head -1 | tr -d '\r ')
       [ -n "$meta_dns" ] && eff_dns="$meta_dns"
     }
-    resolver=$(dig +short +time=3 +tries=1 "@$eff_dns" TXT o-o.myaddr.l.google.com 2>/dev/null \
-      | tr -d '"' | grep -v '^edns' | head -1)
+    if command -v dig >/dev/null 2>&1; then
+      resolver=$(dig +short +time=3 +tries=1 "@$eff_dns" TXT o-o.myaddr.l.google.com 2>/dev/null \
+        | tr -d '"' | grep -v '^edns' | head -1)
+    elif command -v nslookup >/dev/null 2>&1; then
+      resolver=$(nslookup -type=txt o-o.myaddr.l.google.com "$eff_dns" 2>/dev/null \
+        | awk -F'"' '/text =/{for(i=2;i<=NF;i+=2) if($i !~ /^edns/ && $i ~ /([0-9]+\.){3}[0-9]+|:/) {print $i; exit}}')
+    fi
   else
-    resolver=$(dig +short -p "$DNS_PORT" @127.0.0.1 TXT o-o.myaddr.l.google.com 2>/dev/null \
-      | tr -d '"' | grep -v '^edns' | head -1)
+    if command -v dig >/dev/null 2>&1; then
+      resolver=$(dig +short -p "$DNS_PORT" @127.0.0.1 TXT o-o.myaddr.l.google.com 2>/dev/null \
+        | tr -d '"' | grep -v '^edns' | head -1)
+    elif command -v nslookup >/dev/null 2>&1; then
+      resolver=$(nslookup -type=txt -port="$DNS_PORT" o-o.myaddr.l.google.com 127.0.0.1 2>/dev/null \
+        | awk -F'"' '/text =/{for(i=2;i<=NF;i+=2) if($i !~ /^edns/ && $i ~ /([0-9]+\.){3}[0-9]+|:/) {print $i; exit}}')
+    fi
   fi
   dns_ip="$resolver"
   if [ -n "$resolver" ]; then

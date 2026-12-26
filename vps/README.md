@@ -68,8 +68,6 @@ The response should be the VPS public IP, not the local ISP address.
 
 ### Re-apply after a subscription update
 
-### Re-apply after a subscription update
-
 OpenClash regenerates the config when the subscription updates. Re-merge the
 two generated nodes and the manual AI group instead of editing the live file
 by hand:

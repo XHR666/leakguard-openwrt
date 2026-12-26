@@ -50,6 +50,20 @@ MUTANTS = [
         "echo 'Access-Control-Allow-Origin: *'\necho 'Cache-Control: private, no-store'\necho",
         "FAIL: CGI omits wildcard CORS header",
     ),
+    (
+        "M5_BREAK_NSLOOKUP_FALLBACK",
+        "leakguard",
+        '    elif command -v nslookup >/dev/null 2>&1; then\n      resolver=$(nslookup -type=txt -port="$DNS_PORT" o-o.myaddr.l.google.com 127.0.0.1 2>/dev/null \\\n        | awk -F\'"\' \'/text =/{for(i=2;i<=NF;i+=2) if($i !~ /^edns/ && $i ~ /([0-9]+\\.){3}[0-9]+|:/) {print $i; exit}}\')',
+        '    elif false; then\n      resolver=""',
+        "FAIL: nslookup TXT fallback resolves DNS IP without dig",
+    ),
+    (
+        "M6_DROP_YAML_CLASH_SECRET",
+        "leakguard",
+        '  if [ -z "$tok" ]; then\n    cfg=$(uci -q get openclash.config.config_path 2>/dev/null || true)',
+        '  if false; then\n    cfg=""',
+        "FAIL: clash_api_token falls back to YAML secret",
+    ),
 ]
 
 all_ok = True

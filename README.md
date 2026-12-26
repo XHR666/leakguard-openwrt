@@ -45,7 +45,7 @@ guard itself and contains no provider credentials.
 
 ### Requirements
 
-- OpenWrt with `nft`, `curl`, `jsonfilter`, `dig`, and `uci`.
+- OpenWrt with `nft`, `curl`, `jsonfilter`, `uci`, and `dig` (or BusyBox `nslookup` fallback when `bind-dig` is absent).
 - OpenClash installed; LeakGuard reads `openclash.config.proxy_mode` and
   `/tmp/oc-direct.active`.
 - uhttpd with CGI support; the installer detects the document root
@@ -66,11 +66,11 @@ opkg install curl bind-dig
 From the release tarball:
 
 ```sh
-scp leakguard-openwrt-1.2.0.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.2.1.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.2.0.tar.gz &&
-  cd leakguard-openwrt-1.2.0 &&
+  tar xzf leakguard-openwrt-1.2.1.tar.gz &&
+  cd leakguard-openwrt-1.2.1 &&
   sh install.sh
 '
 ```
@@ -147,8 +147,9 @@ proxy path read from the OpenClash/Mihomo external controller
 `self_vps` is reported when the chain passes a VPS selector, the node name
 contains `VPS`, or the final node is listed in `/etc/openclash/vps-nodes.yaml`;
 other resolved non-direct proxy nodes are reported as `airport`. The controller
-secret is read from `openclash.config.dashboard_password` (fallback
-`/etc/leakguard.token`) and the lookup uses a 3-second timeout. If the
+secret is read from `openclash.config.dashboard_password` (fallback: `secret:`
+in the active OpenClash YAML config; `/etc/leakguard.token` is never sent to
+the Clash API) and the lookup uses a 3-second timeout. If the
 controller is unreachable or rejects the request, these fields stay `unknown`
 while the rest of the status is still written. The LuCI page displays the
 source, chain, node, and type.
@@ -298,7 +299,7 @@ AdGuard Home、Android App、订阅管理和机场凭据**。
 
 ### 运行前提
 
-- OpenWrt，包含 `nft`、`curl`、`jsonfilter`、`dig`、`uci`。
+- OpenWrt，包含 `nft`、`curl`、`jsonfilter`、`uci`，以及 `dig`（缺少 `bind-dig` 时自动回退到 BusyBox `nslookup`）。
 - 已安装 OpenClash；LeakGuard 会读取 `openclash.config.proxy_mode` 和
   `/tmp/oc-direct.active`。
 - uhttpd 开启 CGI；安装脚本会自动识别 `/www` 或 `/www-control` 根目录。
@@ -318,11 +319,11 @@ opkg install curl bind-dig
 从 Release tar 包：
 
 ```sh
-scp leakguard-openwrt-1.2.0.tar.gz root@192.168.1.1:/tmp/
+scp leakguard-openwrt-1.2.1.tar.gz root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 '
   cd /tmp &&
-  tar xzf leakguard-openwrt-1.2.0.tar.gz &&
-  cd leakguard-openwrt-1.2.0 &&
+  tar xzf leakguard-openwrt-1.2.1.tar.gz &&
+  cd leakguard-openwrt-1.2.1 &&
   sh install.sh
 '
 ```
@@ -394,7 +395,8 @@ nft list tables | grep leakguard || echo "没有 nft 表（dry-run 预期）"
 链路经过 VPS 选择组、节点名含 `VPS`，或最终节点列在
 `/etc/openclash/vps-nodes.yaml` 中时标记为 `self_vps`；其他已解析的非直连
 代理节点标记为 `airport`。控制器密钥读取
-`openclash.config.dashboard_password`（回退 `/etc/leakguard.token`），查询
+`openclash.config.dashboard_password`（回退读取当前 OpenClash YAML 配置中的
+`secret:` 字段，绝不把 `/etc/leakguard.token` 发送给 Clash API），查询
 超时为 3 秒；控制器不可用或拒绝请求时这些字段保持 `unknown`，其余状态仍
 正常写入。LuCI 页面会显示来源、链路、节点和类型。
 
